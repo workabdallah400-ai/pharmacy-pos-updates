@@ -1,22 +1,45 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Dna, PackageCheck, AlertCircle, ShoppingCart, CheckCircle2 } from 'lucide-react';
+import { sqliteService } from '../db/sqliteService';
 
-export function AlternativesModal({ isOpen, onClose, medicine, allMedicines, onSelectAlternative }) {
+export function AlternativesModal({ isOpen, onClose, medicine, allMedicines = [], onSelectAlternative }) {
+  const [dbAlternatives, setDbAlternatives] = useState([]);
+
+  useEffect(() => {
+    if (!isOpen || !medicine) {
+      setDbAlternatives([]);
+      return;
+    }
+    let active = true;
+    sqliteService.getAlternativeMedicines(medicine, 40)
+      .then((rows) => {
+        if (active && Array.isArray(rows)) setDbAlternatives(rows);
+      })
+      .catch(() => {
+        if (active) setDbAlternatives([]);
+      });
+    return () => { active = false; };
+  }, [isOpen, medicine?.id, medicine?.generic_name, medicine?.category]);
+
   if (!isOpen) return null;
 
-  // Find alternatives sharing active ingredient (or same category if no exact generic match)
+  // Find alternatives sharing active ingredient (NEVER match empty string against all medicines!)
   const genericToMatch = medicine?.generic_name ? medicine.generic_name.split('+')[0].trim().toLowerCase() : '';
-  
-  const alternatives = allMedicines
+  const safeList = dbAlternatives.length > 0 ? dbAlternatives : (Array.isArray(allMedicines) ? allMedicines : []);
+
+  const alternatives = safeList
     .filter((m) => {
-      if (m.id === medicine?.id) return false;
-      const mGeneric = m.generic_name?.toLowerCase() || '';
-      return mGeneric.includes(genericToMatch) || (medicine?.category && m.category === medicine.category);
+      if (!m || m.id === medicine?.id) return false;
+      const mGeneric = (m.generic_name || '').toLowerCase();
+      if (genericToMatch && mGeneric.includes(genericToMatch)) return true;
+      // Only fall back to same category when no active ingredient is recorded AND category is explicit
+      if (!genericToMatch && medicine?.category && m.category === medicine.category) return true;
+      return false;
     })
     .sort((a, b) => {
       // Prioritize available in stock
-      const stockA = a.stock_boxes > 0 ? 1 : 0;
-      const stockB = b.stock_boxes > 0 ? 1 : 0;
+      const stockA = (Number(a.stock_boxes) || 0) > 0 || (Number(a.stock_strips) || 0) > 0 ? 1 : 0;
+      const stockB = (Number(b.stock_boxes) || 0) > 0 || (Number(b.stock_strips) || 0) > 0 ? 1 : 0;
       return stockB - stockA;
     });
 
@@ -97,10 +120,10 @@ export function AlternativesModal({ isOpen, onClose, medicine, allMedicines, onS
                   <div className="flex items-center gap-3">
                     <div className="text-left">
                       <div className="text-base font-extrabold text-teal-300 font-mono" dir="ltr">
-                        {alt.price_box.toFixed(2)} EGP
+                        {(Number(alt.price_box) || 0).toFixed(2)} EGP
                       </div>
                       <div className="text-[11px] text-slate-400 font-mono" dir="ltr">
-                        الشريط: {alt.price_strip.toFixed(2)} EGP
+                        الشريط: {(Number(alt.price_strip) || 0).toFixed(2)} EGP
                       </div>
                     </div>
 

@@ -20,7 +20,13 @@ export function ForcePasswordChangeScreen({ currentUser, onPasswordChanged }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMessage('');
+
+    if (!currentUser?.id) {
+      setErrorMessage('تعذر التعرف على الحساب الحالي.');
+      return;
+    }
 
     if (!newPassword) {
       setErrorMessage('يرجى إدخال كلمة المرور الجديدة.');

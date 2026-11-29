@@ -94,8 +94,8 @@ console.log('\n— settings saved by an older build —');
 reset({ reportBaseUrl: '' }); // no cloud keys at all
 const merged = m.readSettings();
 check('default pharmacy id', merged.cloudPharmacyId, 'PH-EGYP-9102');
-check('tunnel switch defaults to on', merged.useCloudflareTunnel, true);
-check('auto start tunnel defaults to on', merged.autoStartTunnel, true);
+check('tunnel switch defaults to off (offline-first)', merged.useCloudflareTunnel, false);
+check('auto start tunnel defaults to off (offline-first)', merged.autoStartTunnel, false);
 check('permanent host configured', merged.permanentReportUrl, PERMANENT);
 check('permanent host used by default', m.getReportBaseUrl(), PERMANENT);
 

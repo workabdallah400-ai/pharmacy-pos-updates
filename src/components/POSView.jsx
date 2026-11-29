@@ -33,6 +33,16 @@ import { sqliteService } from '../db/sqliteService';
 import { hasPermission } from '../utils/permissions';
 import { calculateCartTotal } from '../utils/pricing';
 import { decimalInput } from '../utils/inputGuards';
+import {
+  addCartItemImmutable,
+  toggleCartItemUnitImmutable,
+  updateCartItemQtyImmutable,
+  setCartItemDirectQtyImmutable
+} from '../utils/posCart';
+import {
+  parseScannedBarcode,
+  createBarcodeBurstDetector
+} from '../utils/barcodeScanner';
 
 export function POSView({
   currentUser,
@@ -62,8 +72,27 @@ export function POSView({
   const [shiftSalesTotal, setShiftSalesTotal] = useState(0);
   const [shiftInvoicesCount, setShiftInvoicesCount] = useState(0);
 
-  // Parked bills state
-  const [parkedBills, setParkedBills] = useState([]);
+  // Parked bills state (persisted across tab switches & reloads)
+  const [parkedBills, setParkedBills] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('PHARMACY_PARKED_BILLS') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (parkedBills.length > 0) {
+        localStorage.setItem('PHARMACY_PARKED_BILLS', JSON.stringify(parkedBills));
+      } else {
+        localStorage.removeItem('PHARMACY_PARKED_BILLS');
+      }
+    } catch (e) {}
+  }, [parkedBills]);
+
+  const [isCheckingOut, setIsCheckingOut] = useState(false);
 
   // Real customers from SQLite (for credit / آجل sales)
   const [dbCustomers, setDbCustomers] = useState([]);
@@ -178,60 +207,81 @@ export function POSView({
     if (isShiftOpen) noShiftWarnedRef.current = false;
   }, [isShiftOpen]);
 
-  // 3. Global Keyboard Shortcuts Listener (F1, F2, F3, F4, F5, F6, F7, F8, F12)
-  useEffect(() => {
-    const handleGlobalShortcuts = (e) => {
-      // Never fire POS shortcuts while a modal is open, or while the user is
-      // typing in any field. Before this guard, pressing F4 inside the product
-      // modal silently cleared the cart and F1 could attempt a checkout.
-      const anyModalOpen =
-        showAltModal || showReceiptModal || showParkedModal ||
-        showExpenseModal || showQRModal || showReturnModal || !!fefoAlertModal;
-      if (anyModalOpen) return;
-      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+  // 3. Global Keyboard Shortcuts + Layout-Independent HID Barcode Burst Listener
+  // Keep latest handlers in refs so window listener is bound once on mount.
+  const scanHandlerRef = useRef(null);
+  const globalBarcodeDetectorRef = useRef(null);
+  if (!globalBarcodeDetectorRef.current) {
+    globalBarcodeDetectorRef.current = createBarcodeBurstDetector({
+      onScan: (code) => scanHandlerRef.current?.(code, { allowFirstFallback: false }),
+      maxInterKeyMs: 55,
+      minLength: 4
+    });
+  }
+  const inputBarcodeDetectorRef = useRef(null);
+  const lastInputBurstCodeRef = useRef('');
+  if (!inputBarcodeDetectorRef.current) {
+    inputBarcodeDetectorRef.current = createBarcodeBurstDetector({
+      onScan: (code) => { lastInputBurstCodeRef.current = code; },
+      maxInterKeyMs: 55,
+      minLength: 4
+    });
+  }
 
-      const target = e.target;
-      const tag = target && target.tagName;
-      const isTyping =
-        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ||
-        (target && target.isContentEditable);
-      // F5 only refocuses the search box, so it stays useful while typing.
-      if (isTyping && e.key !== 'F5') return;
+  const shortcutsHandlerRef = useRef(null);
+  shortcutsHandlerRef.current = (e) => {
+    const anyModalOpen =
+      showAltModal || showReceiptModal || showParkedModal ||
+      showExpenseModal || showQRModal || showReturnModal || !!fefoAlertModal;
+    if (anyModalOpen) return;
+    if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
 
-      if (e.key === 'F1') {
-        e.preventDefault();
-        handleCheckout();
-      } else if (e.key === 'F2') {
-        e.preventDefault();
-        handleParkCurrentBill();
-      } else if (e.key === 'F3') {
-        e.preventDefault();
-        setShowParkedModal(true);
-      } else if (e.key === 'F4') {
-        e.preventDefault();
-        handleClearCart();
-      } else if (e.key === 'F5') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (e.key === 'F6') {
-        e.preventDefault();
-        const med = filteredMedicines[0] || medicines[0];
-        if (med) {
-          setSelectedAltMedicine(med);
-          setShowAltModal(true);
-        }
-      } else if (e.key === 'F7') {
-        e.preventDefault();
-        handleKickCashDrawer();
-      } else if (e.key === 'F8') {
-        e.preventDefault();
-        if (requireShift()) setShowExpenseModal(true);
+    const target = e.target;
+    const tag = target && target.tagName;
+    const isTyping =
+      tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ||
+      (target && target.isContentEditable);
+    // F5 only refocuses the search box, so it stays useful while typing.
+    if (isTyping && e.key !== 'F5') return;
+
+    if (e.key === 'F1') {
+      e.preventDefault();
+      handleCheckout();
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      handleParkCurrentBill();
+    } else if (e.key === 'F3') {
+      e.preventDefault();
+      setShowParkedModal(true);
+    } else if (e.key === 'F4') {
+      e.preventDefault();
+      handleClearCart();
+    } else if (e.key === 'F5') {
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    } else if (e.key === 'F6') {
+      e.preventDefault();
+      const med = filteredMedicines[0] || medicines[0];
+      if (med) {
+        setSelectedAltMedicine(med);
+        setShowAltModal(true);
       }
-    };
+    } else if (e.key === 'F8') {
+      e.preventDefault();
+      if (requireShift()) setShowExpenseModal(true);
+    } else if (!isTyping) {
+      // Global HID Barcode Capture: works even when focus is outside the search box
+      // AND works regardless of whether Windows keyboard is set to Arabic or English.
+      const consumed = globalBarcodeDetectorRef.current.feed(e);
+      if (consumed) e.preventDefault();
+    }
+  };
 
-    window.addEventListener('keydown', handleGlobalShortcuts);
-    return () => window.removeEventListener('keydown', handleGlobalShortcuts);
-  });
+  useEffect(() => {
+    const onKeyDown = (e) => shortcutsHandlerRef.current?.(e);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Load initial 30,000 medicines batch & Live SQLite Fast Search (1-10ms)
   useEffect(() => {
@@ -266,18 +316,25 @@ export function POSView({
     return () => { isCurrent = false; };
   }, []);
 
-  // Handle Barcode Scanner Enter Key (Sub-millisecond indexed lookup)
-  const handleSearchKeyDown = async (e) => {
-    if (e.key === 'Enter') {
-      const q = searchQuery.trim();
-      if (!q) return;
+  // Universal Barcode Lookup (1D EAN/Code128 + 2D GS1 DataMatrix + Arabic/English layouts)
+  const handleScannedCode = async (rawCode, { allowFirstFallback = true } = {}) => {
+    const rawTrimmed = String(rawCode || '').trim();
+    if (!rawTrimmed) return;
 
-      // Strict shift gate: scanning is blocked if no shift is open
-      if (!requireShift()) return;
+    // Strict shift gate: scanning is blocked if no shift is open
+    if (!requireShift()) return;
 
-      // Check if scanned code is a specific batch barcode
+    const parsed = parseScannedBarcode(rawTrimmed);
+    const batchCandidates = [];
+    if (parsed.batchNo) batchCandidates.push(parsed.batchNo);
+    for (const c of parsed.lookupCandidates) {
+      if (!batchCandidates.includes(c)) batchCandidates.push(c);
+    }
+
+    // 1. Check if scanned code matches a specific batch barcode
+    for (const candidate of batchCandidates) {
       try {
-        const batchMatch = await sqliteService.getBatchByBarcode(q);
+        const batchMatch = await sqliteService.getBatchByBarcode(candidate);
         if (batchMatch && batchMatch.medicine_id) {
           const medObj = {
             id: batchMatch.medicine_id,
@@ -291,15 +348,18 @@ export function POSView({
             stock_boxes: batchMatch.quantity || 0,
             stock_strips: 0,
             stock_units: 0,
-            expiry: batchMatch.expiry
+            expiry: parsed.expiry || batchMatch.expiry
           };
 
-          // Strict FEFO check: is there an older active batch?
-          const olderBatch = await sqliteService.checkOlderExpiryBatch(batchMatch.medicine_id, batchMatch.expiry, batchMatch.batch_no);
+          const olderBatch = await sqliteService.checkOlderExpiryBatch(
+            batchMatch.medicine_id,
+            parsed.expiry || batchMatch.expiry,
+            parsed.batchNo || batchMatch.batch_no
+          );
           if (olderBatch) {
             setFefoAlertModal({
               medicineName: medObj.trade_name_ar || medObj.trade_name,
-              scannedExpiry: batchMatch.expiry,
+              scannedExpiry: parsed.expiry || batchMatch.expiry,
               oldestExpiry: olderBatch.earliestExpiry,
               oldestBatch: olderBatch.earliestBatch,
               boxesAvailable: olderBatch.boxesAvailable
@@ -314,17 +374,23 @@ export function POSView({
           return;
         }
       } catch (err) {}
+    }
 
-      // Exact barcode match via SQLite index
+    // 2. Exact barcode / GTIN-14 / EAN-13 match via SQLite index
+    for (const candidate of parsed.lookupCandidates) {
       try {
-        const exactBarcode = await sqliteService.getMedicineByBarcode(q);
+        const exactBarcode = await sqliteService.getMedicineByBarcode(candidate);
         if (exactBarcode) {
-          // If the scanned medicine has an active older batch in purchase_items, enforce FEFO
-          const olderBatch = await sqliteService.checkOlderExpiryBatch(exactBarcode.id, exactBarcode.expiry);
+          const scannedExpiry = parsed.expiry || exactBarcode.expiry;
+          const olderBatch = await sqliteService.checkOlderExpiryBatch(
+            exactBarcode.id,
+            scannedExpiry,
+            parsed.batchNo || undefined
+          );
           if (olderBatch) {
             setFefoAlertModal({
               medicineName: exactBarcode.trade_name_ar || exactBarcode.trade_name,
-              scannedExpiry: exactBarcode.expiry,
+              scannedExpiry,
               oldestExpiry: olderBatch.earliestExpiry,
               oldestBatch: olderBatch.earliestBatch,
               boxesAvailable: olderBatch.boxesAvailable
@@ -339,12 +405,29 @@ export function POSView({
           return;
         }
       } catch (err) {}
+    }
 
-      // First match
-      if (filteredMedicines.length > 0) {
-        addToCart(filteredMedicines[0], 'box');
-        setSearchQuery('');
-      }
+    // 3. Fallback to first search match when cashier pressed Enter manually
+    if (allowFirstFallback && filteredMedicines.length > 0) {
+      addToCart(filteredMedicines[0], 'box');
+      setSearchQuery('');
+    } else if (!allowFirstFallback) {
+      showToast(`⚠️ لم يتم العثور على صنف بالباركود [${parsed.ean13 || parsed.normalized || rawTrimmed}]`, 'warning');
+    }
+  };
+
+  scanHandlerRef.current = handleScannedCode;
+
+  // Handle Barcode Scanner inside Search Input (captures layout-independent ASCII burst too)
+  const handleSearchKeyDown = async (e) => {
+    lastInputBurstCodeRef.current = '';
+    const burstFinished = inputBarcodeDetectorRef.current.feed(e);
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const burstCode = burstFinished ? lastInputBurstCodeRef.current : '';
+      const queryToScan = burstCode || searchQuery.trim();
+      if (!queryToScan) return;
+      await handleScannedCode(queryToScan, { allowFirstFallback: !burstCode });
     }
   };
 
@@ -358,7 +441,7 @@ export function POSView({
     const stockStrips = parseInt(medicine.stock_strips, 10) || 0;
     const stockUnits = parseInt(medicine.stock_units, 10) || 0;
     const stripsPerBox = Math.max(1, parseInt(medicine.strips_per_box, 10) || 1);
-    const unitsPerStrip = Math.max(1, parseInt(medicine.units_per_strip, 10) || 10);
+    const unitsPerStrip = Math.max(1, parseInt(medicine.units_per_strip, 10) || 1);
     const totalSmallestUnits = (stockBoxes * stripsPerBox * unitsPerStrip) + (stockStrips * unitsPerStrip) + stockUnits;
 
     if (totalSmallestUnits <= 0) {
@@ -391,138 +474,42 @@ export function POSView({
 
     playBarcodeBeep();
 
-    setCart((prevCart) => {
-      const existing = prevCart.findIndex(
-        (item) => item.id === medicine.id && item.unitType === unitType
-      );
-
-      let unitPrice = medicine.price_box;
-      if (unitType === 'strip') unitPrice = medicine.price_strip;
-      else if (unitType === 'unit') unitPrice = medicine.price_unit || (medicine.price_strip / unitsPerStrip);
-
-      if (existing > -1) {
-        const updated = [...prevCart];
-        updated[existing].quantity += 1;
-        return updated;
-      } else {
-        return [
-          ...prevCart,
-          {
-            ...medicine,
-            unitType,
-            unitPrice: parseFloat(Number(unitPrice).toFixed(2)),
-            quantity: 1
-          }
-        ];
-      }
-    });
+    setCart((prevCart) => addCartItemImmutable(prevCart, medicine, unitType));
 
     searchInputRef.current?.focus();
   };
 
-  // Cycle Unit Type in Cart: Box -> Strip -> Unit -> Box
+  // Cycle Unit Type in Cart: Box -> Strip -> Unit -> Box (immutable + stock validated + duplicate-merged)
   const toggleUnitType = (index) => {
+    let validationErr = '';
     setCart((prev) => {
-      const updated = [...prev];
-      const item = updated[index];
-      const spb = Math.max(1, parseInt(item.strips_per_box, 10) || 1);
-      const ups = Math.max(1, parseInt(item.units_per_strip, 10) || 10);
-      
-      const unitInfo = getUnitDisplayInfo(item.unit_type);
-      const hasStrip = unitInfo.hasMidUnit;
-
-      let nextUnit = 'box';
-      if (item.unitType === 'box') {
-        nextUnit = (hasStrip && spb > 1) ? 'strip' : 'unit';
-      } else if (item.unitType === 'strip') {
-        nextUnit = 'unit';
-      } else {
-        nextUnit = 'box';
-      }
-
-      let newPrice = item.price_box;
-      if (nextUnit === 'strip') {
-        newPrice = item.price_strip || (item.price_box / spb);
-      } else if (nextUnit === 'unit') {
-        newPrice = item.price_unit || (item.price_strip ? item.price_strip / ups : item.price_box / (spb * ups));
-      }
-
-      item.unitType = nextUnit;
-      item.unitPrice = parseFloat(Number(newPrice).toFixed(2));
-      return updated;
+      const { nextCart, error } = toggleCartItemUnitImmutable(prev, index);
+      if (error) validationErr = error;
+      return nextCart;
     });
+    if (validationErr) showToast(validationErr, 'error');
   };
 
-  // Update Quantity with stock validation
+  // Update Quantity with stock validation (immutable)
   const updateQuantity = (index, delta) => {
+    let validationErr = '';
     setCart((prev) => {
-      const updated = [...prev];
-      const item = updated[index];
-      const newQty = item.quantity + delta;
-      if (newQty <= 0) {
-        return updated.filter((_, i) => i !== index);
-      }
-
-      const stockBoxes = parseInt(item.stock_boxes, 10) || 0;
-      const stockStrips = parseInt(item.stock_strips, 10) || 0;
-      const stockUnits = parseInt(item.stock_units, 10) || 0;
-      const spb = Math.max(1, parseInt(item.strips_per_box, 10) || 1);
-      const ups = Math.max(1, parseInt(item.units_per_strip, 10) || 10);
-      const totalAvailable = (stockBoxes * spb * ups) + (stockStrips * ups) + stockUnits;
-
-      const itemMultiplier = item.unitType === 'box' ? (spb * ups) : (item.unitType === 'strip' ? ups : 1);
-      const otherUnits = updated
-        .filter((it, idx) => it.id === item.id && idx !== index)
-        .reduce((s, it) => {
-          const m = it.unitType === 'box' ? (spb * ups) : (it.unitType === 'strip' ? ups : 1);
-          return s + (it.quantity * m);
-        }, 0);
-
-      if (delta > 0 && (otherUnits + (newQty * itemMultiplier) > totalAvailable)) {
-        showToast(`❌ لا يمكن زيادة الكمية: إجمالي الرصيد المتاح بالمخزن نفد!`, 'error');
-        return prev;
-      }
-
-      item.quantity = newQty;
-      return updated;
+      const { nextCart, error } = updateCartItemQtyImmutable(prev, index, delta);
+      if (error) validationErr = error;
+      return nextCart;
     });
+    if (validationErr) showToast(validationErr, 'error');
   };
 
-  // Direct Quantity Change with stock validation
+  // Direct Quantity Change with stock validation (immutable)
   const handleDirectQuantity = (index, val) => {
-    const num = parseInt(val, 10);
+    let validationErr = '';
     setCart((prev) => {
-      const updated = [...prev];
-      const item = updated[index];
-      if (isNaN(num) || num <= 0) {
-        item.quantity = 1;
-        return updated;
-      }
-
-      const stockBoxes = parseInt(item.stock_boxes, 10) || 0;
-      const stockStrips = parseInt(item.stock_strips, 10) || 0;
-      const stockUnits = parseInt(item.stock_units, 10) || 0;
-      const spb = Math.max(1, parseInt(item.strips_per_box, 10) || 1);
-      const ups = Math.max(1, parseInt(item.units_per_strip, 10) || 10);
-      const totalAvailable = (stockBoxes * spb * ups) + (stockStrips * ups) + stockUnits;
-
-      const itemMultiplier = item.unitType === 'box' ? (spb * ups) : (item.unitType === 'strip' ? ups : 1);
-      const otherUnits = updated
-        .filter((it, idx) => it.id === item.id && idx !== index)
-        .reduce((s, it) => {
-          const m = it.unitType === 'box' ? (spb * ups) : (it.unitType === 'strip' ? ups : 1);
-          return s + (it.quantity * m);
-        }, 0);
-
-      const maxAllowed = Math.floor(Math.max(0, totalAvailable - otherUnits) / itemMultiplier);
-      if (num > maxAllowed) {
-        showToast(`❌ الرصيد المتاح بالمخزن (${maxAllowed}) فقط!`, 'error');
-        item.quantity = Math.max(1, maxAllowed);
-      } else {
-        item.quantity = num;
-      }
-      return updated;
+      const { nextCart, error } = setCartItemDirectQtyImmutable(prev, index, val);
+      if (error) validationErr = error;
+      return nextCart;
     });
+    if (validationErr) showToast(validationErr, 'error');
   };
 
   // Remove Item
@@ -589,27 +576,6 @@ export function POSView({
     showToast('تم حذف الفاتورة المعلقة', 'info');
   };
 
-  // Open Cash Drawer (F7)
-  const handleKickCashDrawer = () => {
-    playCashDrawerSound();
-    if (typeof window !== 'undefined' && window.require) {
-      try {
-        const { ipcRenderer } = window.require('electron');
-        ipcRenderer.invoke('hardware:kickDrawer');
-      } catch (e) {}
-    }
-    sqliteService
-      .recordAudit(
-        'DRAWER_OPEN',
-        'shift',
-        String(currentShift?.id || ''),
-        'فتح درج النقدية يدوياً من نقطة البيع (F7)',
-        currentUser?.username || currentUser?.full_name || 'المستخدم'
-      )
-      .catch(() => {});
-    showToast('تم إرسال نبضة فتح درج النقدية الإلكتروني (F7) 💵', 'success');
-  };
-
   // Calculations
   const calculateSubtotal = () => {
     return cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
@@ -627,6 +593,9 @@ export function POSView({
 
   // Complete & Checkout (F1)
   const handleCheckout = async () => {
+    // Acquire re-entry lock immediately BEFORE any async work (prevents double F1 / double click)
+    if (submittingRef.current) return;
+
     // 1. Strict Shift Check: Completely block checkout if no open shift
     if (!requireShift()) return;
 
@@ -647,203 +616,199 @@ export function POSView({
       return;
     }
 
-    // 2. Strict Zero-Stock and Over-Stock Verification.
-    // Re-read stock from SQLite (the cart may hold a stale snapshot) and
-    // aggregate demand per medicine so a box line + a strip line of the same
-    // medicine cannot each pass against the full stock.
-    const demandByMedicine = new Map();
-    for (const item of cart) {
-      const medicineId = Number(item.id);
-      const qty = Number(item.quantity) || 0;
-      if (!medicineId || qty <= 0) continue;
-
-      let med = item;
-      try {
-        const fresh = await sqliteService.getMedicineById(medicineId);
-        if (fresh) med = fresh;
-      } catch (e) {}
-
-      const spb = Math.max(1, parseInt(med.strips_per_box, 10) || 1);
-      const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 10);
-      const existing = demandByMedicine.get(medicineId) || { med, spb, ups, neededUnits: 0 };
-      
-      let unitsNeeded = 0;
-      if (item.unitType === 'box') unitsNeeded = qty * spb * ups;
-      else if (item.unitType === 'strip') unitsNeeded = qty * ups;
-      else unitsNeeded = qty;
-
-      existing.neededUnits += unitsNeeded;
-      demandByMedicine.set(medicineId, existing);
-    }
-
-    for (const { med, spb, ups, neededUnits } of demandByMedicine.values()) {
-      const stockBoxes = parseInt(med.stock_boxes, 10) || 0;
-      const stockStrips = parseInt(med.stock_strips, 10) || 0;
-      const stockUnits = parseInt(med.stock_units, 10) || 0;
-      const availableUnits = (stockBoxes * spb * ups) + (stockStrips * ups) + stockUnits;
-      const name = med.trade_name_ar || med.trade_name;
-
-      if (availableUnits <= 0) {
-        showToast(`❌ الصنف [${name}] نفد من المخزن تماماً (رصيد 0). يرجى حذفه لإتمام البيع!`, 'error');
-        return;
-      }
-      if (neededUnits > availableUnits) {
-        showToast(`❌ الكمية المطلوبة من [${name}] تتجاوز رصيد المخزن (المتاح ${availableUnits} وحدة فقط)!`, 'error');
-        return;
-      }
-    }
-
-    playCashDrawerSound();
-
-    // Trigger electronic drawer kick
-    if (typeof window !== 'undefined' && window.require) {
-      try {
-        const { ipcRenderer } = window.require('electron');
-        ipcRenderer.invoke('hardware:kickDrawer');
-      } catch (e) {}
-    }
-
-    const customer = dbCustomers.find((c) => Number(c.id) === Number(selectedCustomerId));
-
-    if ((paymentMethod === 'آجل' || paymentMethod === 'مختلط') && !customer) {
-      showToast('⚠️ اختر عميلاً مسجلاً أولاً لإتمام البيع بالآجل أو الدفع المختلط.', 'warning');
-      return;
-    }
-
-    let splitPaidCash = 0;
-    let splitPaidCredit = 0;
-    if (paymentMethod === 'مختلط') {
-      splitPaidCash = parseFloat(paidAmount) || 0;
-      if (splitPaidCash <= 0 || splitPaidCash >= currentTotal) {
-        showToast('⚠️ في الدفع المختلط، يجب أن يكون المبلغ المدفوع كاش أكبر من صفر وأقل من إجمالي الفاتورة.', 'warning');
-        return;
-      }
-      splitPaidCredit = Math.round((currentTotal - splitPaidCash) * 100) / 100;
-    }
-
-    if (paymentMethod === 'كاش' && String(paidAmount).trim() !== '') {
-      const cashReceived = parseFloat(paidAmount);
-      if (!Number.isFinite(cashReceived) || cashReceived < 0) {
-        showToast('⚠️ المبلغ المستلم غير صالح. أدخل مبلغاً صفراً أو أكبر.', 'warning');
-        return;
-      }
-      if (cashReceived < currentTotal) {
-        showToast(`⚠️ المبلغ المستلم (${cashReceived.toFixed(2)} ج.م) أقل من إجمالي الفاتورة (${currentTotal.toFixed(2)} ج.م).`, 'warning');
-        return;
-      }
-    }
-
-    if ((paymentMethod === 'آجل' || paymentMethod === 'مختلط') && customer) {
-      const limit = Number(customer.credit_limit) || 0;
-      const balance = Number(customer.balance) || 0;
-      const addedDebt = paymentMethod === 'مختلط' ? splitPaidCredit : currentTotal;
-      if (limit > 0 && balance + addedDebt > limit) {
-        const remaining = Math.max(0, limit - balance);
-        showToast(
-          `❌ لا يمكن إتمام البيع: إجمالي مديونية العميل (${(balance + addedDebt).toFixed(2)} ج.م) سيتجاوز سقف الائتمان (${limit.toFixed(2)} ج.م). المتاح على الحساب: ${remaining.toFixed(2)} ج.م فقط.`,
-          'warning'
-        );
-        return;
-      }
-    }
-
-    // Block re-entry while the invoice is being written (double-click / F1
-    // key-repeat would otherwise save two invoices and deduct stock twice).
-    if (submittingRef.current) return;
     submittingRef.current = true;
+    setIsCheckingOut(true);
 
-    const invoiceNum = await sqliteService.generateInvoiceId();
-
-    const completedInvoice = {
-      id: invoiceNum,
-      invoiceNumber: invoiceNum,
-      shift_id: currentShift?.id || '',
-      cashier_name: currentUser?.full_name || currentUser?.name || 'الكاشير',
-      customer_name: customer?.name || 'عميل نقدي',
-      customerName: customer?.name || 'عميل نقدي',
-      customer_phone: customer?.phone || '-',
-      payment_method: paymentMethod,
-      paymentMethod,
-      items: cart.map((item) => ({
-        medicine_id: item.id,
-        trade_name: item.trade_name,
-        trade_name_ar: item.trade_name_ar,
-        is_strip: item.unitType === 'strip',
-        unitType: item.unitType,
-        quantity: item.quantity,
-        unit_price: item.unitPrice,
-        unitPrice: item.unitPrice,
-        total_price: item.unitPrice * item.quantity,
-        unit_cost: item.unitPrice * 0.75,
-        profit: (item.unitPrice * item.quantity) * 0.25,
-        expiry: item.expiry || item.expiry_date || null
-      })),
-      total_retail: currentTotal,
-      total_cost: currentTotal * 0.75,
-      total_profit: currentTotal * 0.25,
-      subtotal: currentSubtotal,
-      discount: parseFloat(discount) || 0,
-      total: currentTotal,
-      paidAmount: paymentMethod === 'مختلط' ? splitPaidCash : currentPaid,
-      paid_cash: paymentMethod === 'مختلط' ? splitPaidCash : (paymentMethod === 'كاش' ? currentTotal : 0),
-      paid_credit: paymentMethod === 'مختلط' ? splitPaidCredit : (paymentMethod === 'آجل' ? currentTotal : 0),
-      paid_card: (paymentMethod === 'فيزا' || paymentMethod === 'إنستاباي') ? currentTotal : 0,
-      changeAmount: paymentMethod === 'مختلط' ? 0 : changeAmount,
-      date: new Date().toISOString()
-    };
-
-    // Save to real SQLite database with atomic strict drawer transaction!
-    // If the save fails we MUST NOT clear the cart / print a receipt, otherwise
-    // the cashier believes the sale was recorded while nothing was persisted.
-    let savedInvoice = completedInvoice;
     try {
-      savedInvoice = await sqliteService.saveInvoice(completedInvoice);
-      console.log('✅ Invoice recorded in SQLite with strict cash drawer rules.');
-    } catch (dbErr) {
-      console.error('Invoice save failed:', dbErr);
+      // 2. Strict Zero-Stock and Over-Stock Verification.
+      // Re-read stock from SQLite (the cart may hold a stale snapshot) and
+      // aggregate demand per medicine so a box line + a strip line of the same
+      // medicine cannot each pass against the full stock.
+      const demandByMedicine = new Map();
+      for (const item of cart) {
+        const medicineId = Number(item.id);
+        const qty = Number(item.quantity) || 0;
+        if (!medicineId || qty <= 0) continue;
+
+        let med = item;
+        try {
+          const fresh = await sqliteService.getMedicineById(medicineId);
+          if (fresh) med = fresh;
+        } catch (e) {}
+
+        const spb = Math.max(1, parseInt(med.strips_per_box, 10) || 1);
+        const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 1);
+        const existing = demandByMedicine.get(medicineId) || { med, spb, ups, neededUnits: 0 };
+        
+        let unitsNeeded = 0;
+        if (item.unitType === 'box') unitsNeeded = qty * spb * ups;
+        else if (item.unitType === 'strip') unitsNeeded = qty * ups;
+        else unitsNeeded = qty;
+
+        existing.neededUnits += unitsNeeded;
+        demandByMedicine.set(medicineId, existing);
+      }
+
+      for (const { med, spb, ups, neededUnits } of demandByMedicine.values()) {
+        const stockBoxes = parseInt(med.stock_boxes, 10) || 0;
+        const stockStrips = parseInt(med.stock_strips, 10) || 0;
+        const stockUnits = parseInt(med.stock_units, 10) || 0;
+        const availableUnits = (stockBoxes * spb * ups) + (stockStrips * ups) + stockUnits;
+        const name = med.trade_name_ar || med.trade_name;
+
+        if (availableUnits <= 0) {
+          showToast(`❌ الصنف [${name}] نفد من المخزن تماماً (رصيد 0). يرجى حذفه لإتمام البيع!`, 'error');
+          return;
+        }
+        if (neededUnits > availableUnits) {
+          showToast(`❌ الكمية المطلوبة من [${name}] تتجاوز رصيد المخزن (المتاح ${availableUnits} وحدة فقط)!`, 'error');
+          return;
+        }
+      }
+
+      const customer = dbCustomers.find((c) => Number(c.id) === Number(selectedCustomerId));
+
+      if ((paymentMethod === 'آجل' || paymentMethod === 'مختلط') && !customer) {
+        showToast('⚠️ اختر عميلاً مسجلاً أولاً لإتمام البيع بالآجل أو الدفع المختلط.', 'warning');
+        return;
+      }
+
+      let splitPaidCash = 0;
+      let splitPaidCredit = 0;
+      if (paymentMethod === 'مختلط') {
+        splitPaidCash = parseFloat(paidAmount) || 0;
+        if (splitPaidCash <= 0 || splitPaidCash >= currentTotal) {
+          showToast('⚠️ في الدفع المختلط، يجب أن يكون المبلغ المدفوع كاش أكبر من صفر وأقل من إجمالي الفاتورة.', 'warning');
+          return;
+        }
+        splitPaidCredit = Math.round((currentTotal - splitPaidCash) * 100) / 100;
+      }
+
+      if (paymentMethod === 'كاش' && String(paidAmount).trim() !== '') {
+        const cashReceived = parseFloat(paidAmount);
+        if (!Number.isFinite(cashReceived) || cashReceived < 0) {
+          showToast('⚠️ المبلغ المستلم غير صالح. أدخل مبلغاً صفراً أو أكبر.', 'warning');
+          return;
+        }
+        if (cashReceived < currentTotal) {
+          showToast(`⚠️ المبلغ المستلم (${cashReceived.toFixed(2)} ج.م) أقل من إجمالي الفاتورة (${currentTotal.toFixed(2)} ج.م).`, 'warning');
+          return;
+        }
+      }
+
+      if ((paymentMethod === 'آجل' || paymentMethod === 'مختلط') && customer) {
+        const limit = Number(customer.credit_limit) || 0;
+        const balance = Number(customer.balance) || 0;
+        const addedDebt = paymentMethod === 'مختلط' ? splitPaidCredit : currentTotal;
+        if (limit > 0 && balance + addedDebt > limit) {
+          const remaining = Math.max(0, limit - balance);
+          showToast(
+            `❌ لا يمكن إتمام البيع: إجمالي مديونية العميل (${(balance + addedDebt).toFixed(2)} ج.م) سيتجاوز سقف الائتمان (${limit.toFixed(2)} ج.م). المتاح على الحساب: ${remaining.toFixed(2)} ج.م فقط.`,
+            'warning'
+          );
+          return;
+        }
+      }
+
+      const invoiceNum = await sqliteService.generateInvoiceId();
+
+      const completedInvoice = {
+        id: invoiceNum,
+        invoiceNumber: invoiceNum,
+        shift_id: currentShift?.id || '',
+        cashier_name: currentUser?.full_name || currentUser?.name || 'الكاشير',
+        customer_name: customer?.name || 'عميل نقدي',
+        customerName: customer?.name || 'عميل نقدي',
+        customer_phone: customer?.phone || '-',
+        payment_method: paymentMethod,
+        paymentMethod,
+        items: cart.map((item) => ({
+          medicine_id: item.id,
+          trade_name: item.trade_name,
+          trade_name_ar: item.trade_name_ar,
+          is_strip: item.unitType === 'strip',
+          unitType: item.unitType,
+          quantity: item.quantity,
+          unit_price: item.unitPrice,
+          unitPrice: item.unitPrice,
+          total_price: item.unitPrice * item.quantity,
+          unit_cost: item.unitPrice * 0.75,
+          profit: (item.unitPrice * item.quantity) * 0.25,
+          expiry: item.expiry || item.expiry_date || null
+        })),
+        total_retail: currentTotal,
+        total_cost: currentTotal * 0.75,
+        total_profit: currentTotal * 0.25,
+        subtotal: currentSubtotal,
+        discount: parseFloat(discount) || 0,
+        total: currentTotal,
+        paidAmount: paymentMethod === 'مختلط' ? splitPaidCash : currentPaid,
+        paid_cash: paymentMethod === 'مختلط' ? splitPaidCash : (paymentMethod === 'كاش' ? currentTotal : 0),
+        paid_credit: paymentMethod === 'مختلط' ? splitPaidCredit : (paymentMethod === 'آجل' ? currentTotal : 0),
+        paid_card: (paymentMethod === 'فيزا' || paymentMethod === 'إنستاباي') ? currentTotal : 0,
+        changeAmount: paymentMethod === 'مختلط' ? 0 : changeAmount,
+        date: new Date().toISOString()
+      };
+
+      // Save to real SQLite database with atomic strict drawer transaction!
+      // If the save fails we MUST NOT clear the cart, open the drawer, or print a receipt.
+      let savedInvoice = completedInvoice;
+      try {
+        savedInvoice = await sqliteService.saveInvoice(completedInvoice);
+        console.log('✅ Invoice recorded in SQLite with strict cash drawer rules.');
+      } catch (dbErr) {
+        console.error('Invoice save failed:', dbErr);
+        showToast(`❌ تعذر حفظ الفاتورة في قاعدة البيانات: ${dbErr?.message || 'خطأ غير معروف'}`, 'warning');
+        return;
+      }
+
+      // Silent print ONLY AFTER the invoice is durably saved to disk
+      playCashDrawerSound();
+      try {
+        const savedSettings = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}');
+        if (typeof window !== 'undefined' && window.require) {
+          const { ipcRenderer } = window.require('electron');
+          if (savedSettings.enableSilentPrint) {
+            ipcRenderer.invoke('print:silent', { silent: true, printBackground: true });
+          }
+        }
+      } catch (e) {}
+
+      setLastCompletedInvoice({ ...completedInvoice, id: savedInvoice.id, invoiceNumber: savedInvoice.invoiceNumber });
+      setShowReceiptModal(true);
+
+      // Update Stats
+      setShiftSalesTotal((prev) => prev + currentTotal);
+      setShiftInvoicesCount((prev) => prev + 1);
+      setInvoiceSeq((prev) => prev + 1);
+      showToast(`✅ تم تسجيل الفاتورة ${savedInvoice.id} وتحديث المخزون`, 'success');
+
+      // The database already deducted the stock atomically — reload the visible
+      // catalog so the new quantity is reflected immediately in the POS.
+      try {
+        const refreshed = await sqliteService.searchMedicines(searchQuery, 50);
+        if (Array.isArray(refreshed)) setSqliteMedicines(refreshed);
+      } catch (e) {}
+
+      // Let the parent refresh only the sold items + the open shift
+      try {
+        if (typeof onSaleCompleted === 'function') {
+          await onSaleCompleted(cart.map((item) => item.id));
+        }
+      } catch (e) {}
+
+      // Clear cart
+      setCart([]);
+      setDiscount(0);
+      setPaidAmount('');
+      localStorage.removeItem('PHARMACY_ACTIVE_CART');
+    } catch (unexpectedErr) {
+      console.error('Unexpected checkout error:', unexpectedErr);
+      showToast(`❌ حدث خطأ غير متوقع أثناء إتمام البيع: ${unexpectedErr?.message || 'خطأ غير معروف'}`, 'error');
+    } finally {
       submittingRef.current = false;
-      showToast(`❌ تعذر حفظ الفاتورة في قاعدة البيانات: ${dbErr?.message || 'خطأ غير معروف'}`, 'warning');
-      return;
+      setIsCheckingOut(false);
     }
-
-    // Silent Print on F1 if configured
-    try {
-      const savedSettings = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}');
-      if (savedSettings.enableSilentPrint && typeof window !== 'undefined' && window.require) {
-        const { ipcRenderer } = window.require('electron');
-        ipcRenderer.invoke('print:silent', { silent: true, printBackground: true });
-      }
-    } catch (e) {}
-
-    setLastCompletedInvoice({ ...completedInvoice, id: savedInvoice.id, invoiceNumber: savedInvoice.invoiceNumber });
-    setShowReceiptModal(true);
-
-    // Update Stats
-    setShiftSalesTotal((prev) => prev + currentTotal);
-    setShiftInvoicesCount((prev) => prev + 1);
-    setInvoiceSeq((prev) => prev + 1);
-    showToast(`✅ تم تسجيل الفاتورة ${savedInvoice.id} وتحديث المخزون`, 'success');
-
-    // The database already deducted the stock atomically — reload the visible
-    // catalog so the new quantity is reflected immediately in the POS.
-    try {
-      const refreshed = await sqliteService.searchMedicines(searchQuery, 50);
-      if (Array.isArray(refreshed)) setSqliteMedicines(refreshed);
-    } catch (e) {}
-
-    // Let the parent refresh only the sold items + the open shift
-    try {
-      if (typeof onSaleCompleted === 'function') {
-        await onSaleCompleted(cart.map((item) => item.id));
-      }
-    } catch (e) {}
-
-    // Clear cart
-    setCart([]);
-    setDiscount(0);
-    setPaidAmount('');
-    localStorage.removeItem('PHARMACY_ACTIVE_CART');
-    submittingRef.current = false;
   };
 
   const handleOpenAlternatives = (medicine) => {
@@ -1024,20 +989,20 @@ export function POSView({
                             {/* Prices: Box | (Strip) | Unit */}
                             <div className="text-left font-mono shrink-0 whitespace-nowrap" dir="ltr">
                               <span className="font-extrabold text-teal-300 text-sm">
-                                {med.price_box.toFixed(2)}
+                                {(Number(med.price_box) || 0).toFixed(2)}
                               </span>
                               <span className="text-[10px] text-slate-400 ml-1">ج</span>
                               {hasStrip && (
                                 <>
                                   <span className="text-[10px] text-slate-500 mr-1 ml-1">|</span>
                                   <span className="text-[11px] text-slate-400">
-                                    ش: {med.price_strip.toFixed(2)}
+                                    ش: {(Number(med.price_strip) || 0).toFixed(2)}
                                   </span>
                                 </>
                               )}
                               <span className="text-[10px] text-slate-500 mr-1 ml-1">|</span>
                               <span className="text-[11px] text-cyan-300">
-                                {unitTypeName}: {unitPriceCalc.toFixed(2)}
+                                {unitTypeName}: {(Number(unitPriceCalc) || 0).toFixed(2)}
                               </span>
                             </div>
                           </div>
@@ -1160,16 +1125,18 @@ export function POSView({
                 ))}
               </select>
 
-              {/* Quick Return Invoices Button */}
-              <button
-                type="button"
-                onClick={() => setShowReturnModal(true)}
-                className="h-8 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
-                title="استرجاع مبيعات ومرتجع بالفترة والساعة (مرتجع)"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>مرتجع فواتير</span>
-              </button>
+              {/* Quick Return Invoices Button (gated by canRefund permission) */}
+              {hasPermission(currentUser, 'canRefund') && (
+                <button
+                  type="button"
+                  onClick={() => setShowReturnModal(true)}
+                  className="h-8 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+                  title="استرجاع مبيعات ومرتجع بالفترة والساعة (مرتجع)"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>مرتجع فواتير</span>
+                </button>
+              )}
 
               {/* Quick Park Bill Touch Button */}
               <button
@@ -1481,15 +1448,15 @@ export function POSView({
             <button
               type="button"
               onClick={handleCheckout}
-              disabled={cart.length === 0}
+              disabled={cart.length === 0 || isCheckingOut}
               className={`w-full h-12 rounded-2xl font-black text-sm flex items-center justify-center gap-2 transition-all shadow-md active:scale-[0.99] ${
-                cart.length > 0
+                cart.length > 0 && !isCheckingOut
                   ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-glow-teal cursor-pointer'
                   : 'bg-slate-800 text-slate-600 cursor-not-allowed border border-transparent'
               }`}
             >
               <CheckCircle2 className="w-5 h-5" />
-              <span>إتمام البيع والطباعة — F1</span>
+              <span>{isCheckingOut ? 'جاري تسجيل الفاتورة...' : 'إتمام البيع والطباعة — F1'}</span>
             </button>
 
           </div>
@@ -1505,7 +1472,8 @@ export function POSView({
         <div className="flex items-center gap-2 overflow-x-auto">
           <button
             onClick={handleCheckout}
-            className="flex items-center gap-1 bg-[#17233A] hover:bg-emerald-500/20 hover:text-emerald-300 border border-[#23324D] px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors"
+            disabled={isCheckingOut}
+            className="flex items-center gap-1 bg-[#17233A] hover:bg-emerald-500/20 hover:text-emerald-300 border border-[#23324D] px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50"
           >
             <span className="font-bold text-teal-400">F1</span>
             <span>دفع وطباعة</span>
@@ -1547,15 +1515,7 @@ export function POSView({
           </button>
 
           <button
-            onClick={handleKickCashDrawer}
-            className="flex items-center gap-1 bg-[#17233A] hover:bg-teal-500/20 hover:text-teal-300 border border-[#23324D] px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors"
-          >
-            <span className="font-bold text-teal-400">F7</span>
-            <span>درج النقدية</span>
-          </button>
-
-          <button
-            onClick={() => setShowExpenseModal(true)}
+            onClick={() => { if (requireShift()) setShowExpenseModal(true); }}
             className="flex items-center gap-1 bg-[#17233A] hover:bg-rose-500/20 hover:text-rose-300 border border-[#23324D] px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors"
           >
             <span className="font-bold text-rose-400">F8</span>

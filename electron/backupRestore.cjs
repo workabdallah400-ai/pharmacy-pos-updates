@@ -154,10 +154,16 @@ async function inspectSqlite(filePath) {
     return result;
   }
 
+  let SQLSync = null;
+  try {
+    SQLSync = await loadSqlJs();
+  } catch (e) {
+    result.warnings.push(`تعذر تحميل محرك الفحص العميق (${e.message}) — تم التحقق من البنية الخارجية فقط.`);
+    return result;
+  }
+
   let db = null;
   try {
-    const SQLSync = await loadSqlJs();
-
     const buffer = fs.readFileSync(filePath);
     db = new SQLSync.Database(buffer);
 
@@ -218,7 +224,8 @@ async function inspectSqlite(filePath) {
       result.warnings.push('الملف لا يحتوي صفحات بيانات — قد يكون قاعدة فارغة.');
     }
   } catch (e) {
-    result.warnings.push(`تعذر فحص المحتويات (${e.message}) — تم التحقق من البنية الخارجية فقط.`);
+    result.integrity = 'corrupt';
+    result.blocking.push(`فشل فتح أو فحص ملف قاعدة البيانات (${e.message}) — الملف تالف ولا يمكن استعادته.`);
   } finally {
     try { if (db) db.close(); } catch (e) {}
   }
@@ -238,8 +245,18 @@ function copyWithProgress(sourcePath, targetPath, totalBytes, onProgress) {
   return new Promise((resolve, reject) => {
     let copied = 0;
     let lastTick = 0;
+    let settled = false;
     const rs = fs.createReadStream(sourcePath, { highWaterMark: 1024 * 1024 });
     const ws = fs.createWriteStream(targetPath);
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { rs.destroy(); } catch (_) {}
+      try { ws.destroy(); } catch (_) {}
+      reject(err);
+    };
+
     rs.on('data', (chunk) => {
       copied += chunk.length;
       const now = Date.now();
@@ -248,9 +265,13 @@ function copyWithProgress(sourcePath, targetPath, totalBytes, onProgress) {
         onProgress(copied, totalBytes);
       }
     });
-    rs.on('error', reject);
-    ws.on('error', reject);
-    ws.on('finish', () => resolve(copied));
+    rs.on('error', fail);
+    ws.on('error', fail);
+    ws.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve(copied);
+    });
     rs.pipe(ws);
   });
 }
@@ -309,23 +330,30 @@ async function restoreSqlite({ sourcePath, targetPath, backupDir, onProgress }) 
       throw new Error('لم تُنسخ كل البيانات (الملف كبير أو القرص ممتلئ).');
     }
 
-    removeSidecars(targetAbs);
-
     if (fs.existsSync(targetAbs)) fs.renameSync(targetAbs, oldPath);
     try {
       fs.renameSync(tempPath, targetAbs);
+
+      // 3) Post-restore sanity check on the live file BEFORE discarding oldPath or sidecars.
+      const after = fs.statSync(targetAbs);
+      if (after.size !== sourceSize) {
+        throw new Error('حجم قاعدة البيانات بعد الاستعادة غير مطابق — أعد المحاولة.');
+      }
+      checkSqliteStructure(targetAbs);
     } catch (e) {
-      if (fs.existsSync(oldPath)) fs.renameSync(oldPath, targetAbs);
+      // Automatic rollback: restore oldPath onto targetAbs if swap or verification failed
+      try {
+        if (fs.existsSync(oldPath)) {
+          if (fs.existsSync(targetAbs)) fs.unlinkSync(targetAbs);
+          fs.renameSync(oldPath, targetAbs);
+        }
+      } catch (_) {}
       throw e;
     }
-    try { if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath); } catch (e) {}
 
-    // 3) Post-restore sanity check on the live file.
-    const after = fs.statSync(targetAbs);
-    if (after.size !== sourceSize) {
-      throw new Error('حجم قاعدة البيانات بعد الاستعادة غير مطابق — أعد المحاولة.');
-    }
-    checkSqliteStructure(targetAbs);
+    // Only remove stale sidecars and oldPath AFTER the restored DB is verified on disk
+    removeSidecars(targetAbs);
+    try { if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath); } catch (e) {}
 
     return {
       ok: true,

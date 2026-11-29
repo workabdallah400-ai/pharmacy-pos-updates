@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import {
   loadPrivateKey,
   issueLicense,
+  issuePasswordResetToken,
   revokeLicense,
   listRevocations,
   removeRevocation,
@@ -70,8 +71,23 @@ function readBody(req) {
   });
 }
 
+function isAllowedLocalHost(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+  if (!allowedHosts.has(host)) return false;
+
+  const origin = req.headers.origin;
+  if (origin) {
+    const allowedOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+    if (!allowedOrigins.has(String(origin).toLowerCase())) return false;
+  }
+  return true;
+}
+
 function requireSession(req, res) {
-  if (req.headers['x-admin-key'] !== SESSION_KEY) {
+  const provided = Buffer.from(String(req.headers['x-admin-key'] || ''), 'utf8');
+  const expected = Buffer.from(String(SESSION_KEY), 'utf8');
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
     json(res, 403, { ok: false, error: 'جلسة غير صالحة — أعد فتح الصفحة من الرابط الذي ظهر في الطرفية.' });
     return false;
   }
@@ -99,6 +115,12 @@ async function buildState() {
 
 const server = http.createServer(async (req, res) => {
   try {
+    // Reject DNS rebinding and cross-origin requests before serving SESSION_KEY or APIs
+    if (!isAllowedLocalHost(req)) {
+      json(res, 403, { ok: false, error: 'طلب غير مصرح به (Host/Origin غير محلي).' });
+      return;
+    }
+
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
 
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -148,6 +170,29 @@ const server = http.createServer(async (req, res) => {
         token: result.token,
         payload: result.payload,
         expiresAt: result.expiresAt,
+        signatureValid: check.signatureValid
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/reset-password') {
+      const mid = normalizeMachineId(body.mid);
+      if (!isValidMachineId(mid)) {
+        json(res, 400, { ok: false, error: `كود الجهاز غير صالح: ${mid || '(فاضي)'}` });
+        return;
+      }
+      const privateKey = await loadPrivateKey();
+      const result = issuePasswordResetToken(privateKey, {
+        mid,
+        hours: body.hours
+      });
+      const check = await inspectToken(result.token);
+      json(res, 200, {
+        ok: true,
+        token: result.token,
+        payload: result.payload,
+        expiresAt: result.expiresAt,
+        hours: result.hours,
         signatureValid: check.signatureValid
       });
       return;
@@ -286,6 +331,28 @@ function renderPage() {
   </div>
 
   <div class="card">
+    <h2>🔑 إعادة تعيين كلمة مرور المدير (أوفلاين عبر واتساب)</h2>
+    <label>كود الجهاز (من شاشة «نسيت كلمة المرور» في برنامج الصيدلية)</label>
+    <input id="resetMid" placeholder="EGYP-XXXX-YYYY-ZZZZ" autocomplete="off" />
+    <label>مدة صلاحية كود إعادة التعيين</label>
+    <select id="resetHours">
+      <option value="24" selected>24 ساعة (موصى به)</option>
+      <option value="6">6 ساعات</option>
+      <option value="48">48 ساعة</option>
+      <option value="72">72 ساعة</option>
+    </select>
+    <div class="row"><button class="primary" id="btnResetPass">إصدار كود إعادة تعيين كلمة المرور</button></div>
+    <div class="out" id="resetOut">
+      <textarea class="token" id="resetToken" readonly></textarea>
+      <div class="row">
+        <button class="ghost" data-copy="resetToken">نسخ كود إعادة التعيين</button>
+      </div>
+      <div class="ok" id="resetMsg"></div>
+    </div>
+    <div class="hint">الكود يعمل لمرة واحدة فقط وعلى هذا الجهاز فقط وينتهي تلقائياً بعد المدة المحددة — آمن 100% وموقّع بـ Ed25519 بدون إنترنت.</div>
+  </div>
+
+  <div class="card">
     <h2>③ قائمة الإلغاء المدمجة في البرنامج</h2>
     <div class="row">
       <button class="primary" id="btnBuild">تحديث قائمة الإلغاء (license:revocations)</button>
@@ -409,6 +476,29 @@ $('btnIssueAgain').addEventListener('click', () => {
   $('issueOut').classList.remove('show');
   $('issueMid').value = '';
   $('issueMid').focus();
+});
+
+$('btnResetPass').addEventListener('click', async () => {
+  $('resetOut').classList.remove('show');
+  $('resetMsg').textContent = '';
+  const res = await api('/api/reset-password', {
+    mid: $('resetMid').value,
+    hours: $('resetHours').value
+  });
+  if (!res.ok) {
+    $('resetOut').classList.add('show');
+    $('resetToken').value = '';
+    $('resetMsg').className = 'err';
+    $('resetMsg').textContent = res.error;
+    return;
+  }
+  $('resetToken').value = res.token;
+  $('resetOut').classList.add('show');
+  $('resetMsg').className = res.signatureValid ? 'ok' : 'err';
+  $('resetMsg').textContent = res.signatureValid
+    ? 'تم إصدار كود إعادة التعيين بنجاح (صالح لمدة ' + res.hours + ' ساعة ولمرة واحدة فقط) — أرسله للعميل على واتساب ✓'
+    : 'تم الإصدار لكن التحقق فشل!';
+  loadState();
 });
 
 $('btnRevoke').addEventListener('click', async () => {

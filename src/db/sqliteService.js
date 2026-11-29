@@ -15,6 +15,8 @@ import { validateInvoiceDiscount, validateDebtCollection, parseExpiryDate, today
 import { normalizePermissions, canManageUser } from '../utils/permissions.js';
 import { hashPassword, verifyPassword, validatePasswordPolicy } from '../utils/password.js';
 import { containsArabic, isValidPhoneValue } from '../utils/inputGuards.js';
+import { verifyLicenseToken } from '../utils/licenseToken.js';
+import { LICENSE_PUBLIC_KEYS } from '../utils/licensePublicKey.js';
 
 // IndexedDB helper for browser & mobile offline database persistence
 const IDB_NAME = 'PharmacyPOS_DB';
@@ -252,7 +254,7 @@ class SQLiteService {
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
       this._flushSave();
-    }, 250);
+    }, 100);
   }
 
   _flushSave() {
@@ -629,6 +631,7 @@ class SQLiteService {
         trade_name_ar TEXT,
         quantity INTEGER,
         bonus INTEGER DEFAULT 0,
+        remainder_units INTEGER DEFAULT 0,
         price_box REAL,
         discount_pct REAL DEFAULT 0,
         net_box_price REAL,
@@ -862,6 +865,7 @@ class SQLiteService {
     // bonus) on each purchase line. batch quantity/bonus are mutated by FEFO,
     // so deriving the cost from them after the first sale drifts upward.
     try { this.db.run("ALTER TABLE purchase_items ADD COLUMN unit_net_cost REAL;"); } catch (e) {}
+    try { this.db.run("ALTER TABLE purchase_items ADD COLUMN remainder_units INTEGER DEFAULT 0;"); } catch (e) {}
     try {
       this.db.run(`
         UPDATE purchase_items
@@ -1365,6 +1369,122 @@ class SQLiteService {
     return { success: true, message: 'تم تحديث كلمة المرور بنجاح.' };
   }
 
+  /**
+   * Offline emergency password reset using a developer-signed Ed25519 RESET_PIN token.
+   * - Cryptographically verified offline against LICENSE_PUBLIC_KEYS
+   * - Bound strictly to this machine's ID and expires automatically
+   * - One-time use only (replay prevented via app_meta)
+   * - Resets password, clears lockout counters, and flushes immediately to disk
+   */
+  async resetPasswordWithDeveloperToken({
+    username = '',
+    token = '',
+    newPassword = '',
+    machineId = '',
+    publicKeysOverride = null
+  } = {}) {
+    await this.init();
+    const cleanToken = String(token || '').trim();
+    const cleanMachineId = String(machineId || '').trim();
+    const cleanUsername = String(username || '').trim();
+
+    if (!cleanToken) {
+      return { success: false, error: 'يرجى إدخال كود إعادة التعيين المرسل من الدعم الفني.' };
+    }
+    if (!cleanMachineId) {
+      return { success: false, error: 'تعذر تحديد كود الجهاز للتحقق من الرمز.' };
+    }
+
+    let verified;
+    try {
+      verified = await verifyLicenseToken(cleanToken, {
+        machineId: cleanMachineId,
+        publicKeys: publicKeysOverride || LICENSE_PUBLIC_KEYS
+      });
+    } catch (err) {
+      return { success: false, error: err?.message || 'كود إعادة التعيين غير صالح أو منتهي الصلاحية.' };
+    }
+
+    if (!verified || verified.type !== 'RESET_PIN') {
+      return {
+        success: false,
+        error: 'هذا الرمز ليس كود إعادة تعيين كلمة مرور! لا يمكن استخدام مفتاح الترخيص لتغيير كلمة المرور.'
+      };
+    }
+
+    const lid = String(verified.lid || '').trim();
+    if (!lid) {
+      return { success: false, error: 'معرف كود إعادة التعيين مفقود.' };
+    }
+
+    // One-time anti-replay check in app_meta
+    const metaKey = `used_reset_lid:${lid}`;
+    const usedCheck = this.db.exec('SELECT value FROM app_meta WHERE key = ? LIMIT 1', [metaKey]);
+    if (usedCheck.length > 0 && usedCheck[0].values.length > 0) {
+      return {
+        success: false,
+        error: 'تم استخدام كود إعادة التعيين هذا من قبل! يرجى طلب كود جديد من الدعم الفني.'
+      };
+    }
+
+    // Locate target user (by username if provided, otherwise owner/admin account)
+    let targetUser = null;
+    if (cleanUsername) {
+      const rows = this._formatRows(
+        this.db.exec('SELECT * FROM app_users WHERE LOWER(username) = LOWER(?) LIMIT 1', [cleanUsername])
+      );
+      targetUser = rows[0] || null;
+    } else {
+      const rows = this._formatRows(
+        this.db.exec("SELECT * FROM app_users WHERE is_owner = 1 OR role = 'admin' ORDER BY is_owner DESC, id ASC LIMIT 1")
+      );
+      targetUser = rows[0] || null;
+    }
+
+    if (!targetUser) {
+      return { success: false, error: 'لم يتم العثور على الحساب المطلوب إعادة تعيين كلمة مروره.' };
+    }
+
+    const policy = validatePasswordPolicy(newPassword, targetUser.username);
+    if (!policy.valid) {
+      return { success: false, error: policy.error };
+    }
+
+    const hashed = await hashPassword(newPassword);
+
+    this.db.run('BEGIN TRANSACTION;');
+    try {
+      this.db.run(
+        `UPDATE app_users
+         SET password_hash = ?, failed_attempts = 0, locked_until = NULL, must_change_password = 0
+         WHERE id = ?`,
+        [hashed, Number(targetUser.id)]
+      );
+      this.db.run(
+        `INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`,
+        [metaKey, new Date().toISOString()]
+      );
+      this._recordAuditLogInternal(
+        targetUser.username,
+        'PASSWORD_RESET_DEV_TOKEN',
+        'app_users',
+        targetUser.username,
+        `إعادة تعيين كلمة المرور أوفلاين عبر كود دعم فني موقّع (${lid.slice(0, 8)})`
+      );
+      this.db.run('COMMIT;');
+    } catch (e) {
+      try { this.db.run('ROLLBACK;'); } catch (_) {}
+      throw e;
+    }
+
+    await this.flushToDisk();
+    return {
+      success: true,
+      username: targetUser.username,
+      message: `تم إعادة تعيين كلمة المرور لحساب (${targetUser.full_name || targetUser.username}) بنجاح! يمكنك تسجيل الدخول الآن.`
+    };
+  }
+
   async getUsers() {
     await this.init();
     const res = this.db.exec(`SELECT id, username, full_name, role, is_active, created_at, last_login, permissions, is_owner, must_change_password FROM app_users ORDER BY id ASC`);
@@ -1436,10 +1556,13 @@ class SQLiteService {
 
   async updateUser({ id, full_name, role, is_active, permissions, newPassword, updated_by = 'admin', actor = null }) {
     await this.init();
-    if (!id) return { success: false, error: 'معرف المستخدم مطلوب.' };
+    const safeId = Number(id);
+    if (!Number.isInteger(safeId) || safeId <= 0) {
+      return { success: false, error: 'معرف المستخدم غير صالح.' };
+    }
     const effectiveActor = actor || this._currentUser || null;
 
-    const userRes = this.db.exec(`SELECT * FROM app_users WHERE id = ${id}`);
+    const userRes = this.db.exec(`SELECT * FROM app_users WHERE id = ?`, [safeId]);
     const targetUser = this._formatRows(userRes)[0];
     if (!targetUser) return { success: false, error: 'المستخدم غير موجود.' };
 
@@ -1452,6 +1575,7 @@ class SQLiteService {
       action: 'update',
       requestedRole: role,
       requestedPermissions: permissions,
+      requestedIsActive: is_active,
       totalAdminsCount
     });
     if (!escalCheck.allowed) {
@@ -1466,23 +1590,37 @@ class SQLiteService {
     this.db.run('BEGIN TRANSACTION;');
     try {
       const setParts = [];
-      if (full_name !== undefined) setParts.push(`full_name = '${String(full_name).replace(/'/g,"''")}'`);
-      if (role !== undefined) setParts.push(`role = '${String(role).replace(/'/g,"''")}'`);
-      if (is_active !== undefined) setParts.push(`is_active = ${is_active ? 1 : 0}`);
-      if (permissions !== undefined) setParts.push(`permissions = '${JSON.stringify(permissions).replace(/'/g,"''")}'`);
-      
+      const params = [];
+      if (full_name !== undefined) {
+        setParts.push('full_name = ?');
+        params.push(String(full_name));
+      }
+      if (role !== undefined) {
+        setParts.push('role = ?');
+        params.push(String(role));
+      }
+      if (is_active !== undefined) {
+        setParts.push('is_active = ?');
+        params.push(is_active ? 1 : 0);
+      }
+      if (permissions !== undefined) {
+        setParts.push('permissions = ?');
+        params.push(JSON.stringify(permissions));
+      }
+
       if (setParts.length > 0) {
-        this.db.run(`UPDATE app_users SET ${setParts.join(', ')} WHERE id = ${id}`);
+        params.push(safeId);
+        this.db.run(`UPDATE app_users SET ${setParts.join(', ')} WHERE id = ?`, params);
       }
 
       if (newPassword) {
         const hashed = await hashPassword(newPassword);
         const stmt = this.db.prepare('UPDATE app_users SET password_hash = ? WHERE id = ?');
-        stmt.run([hashed, id]);
+        stmt.run([hashed, safeId]);
         stmt.free();
       }
 
-      this._recordAuditLogInternal(updated_by, 'USER_UPDATE', 'app_users', String(id), `تعديل بيانات المستخدم #${id}`);
+      this._recordAuditLogInternal(updated_by, 'USER_UPDATE', 'app_users', String(safeId), `تعديل بيانات المستخدم #${safeId}`);
       this.db.run('COMMIT;');
       this.saveToDisk();
       return { success: true, message: 'تم تحديث بيانات المستخدم بنجاح.' };
@@ -1494,9 +1632,13 @@ class SQLiteService {
 
   async deleteUser(id, deleted_by = 'admin', actor = null) {
     await this.init();
+    const safeId = Number(id);
+    if (!Number.isInteger(safeId) || safeId <= 0) {
+      return { success: false, error: 'معرف المستخدم غير صالح.' };
+    }
     const effectiveActor = actor || this._currentUser || null;
 
-    const userRes = this.db.exec(`SELECT * FROM app_users WHERE id = ${id}`);
+    const userRes = this.db.exec(`SELECT * FROM app_users WHERE id = ?`, [safeId]);
     const targetUser = this._formatRows(userRes)[0];
     if (!targetUser) return { success: false, error: 'المستخدم غير موجود.' };
 
@@ -1515,8 +1657,8 @@ class SQLiteService {
 
     this.db.run('BEGIN TRANSACTION;');
     try {
-      this.db.run(`DELETE FROM app_users WHERE id = ${id}`);
-      this._recordAuditLogInternal(deleted_by, 'USER_DELETE', 'app_users', String(id), `حذف المستخدم [${targetUser.username}]`);
+      this.db.run(`DELETE FROM app_users WHERE id = ?`, [safeId]);
+      this._recordAuditLogInternal(deleted_by, 'USER_DELETE', 'app_users', String(safeId), `حذف المستخدم [${targetUser.username}]`);
       this.db.run('COMMIT;');
       this.saveToDisk();
       return { success: true, message: 'تم حذف المستخدم بنجاح.' };
@@ -1575,9 +1717,14 @@ class SQLiteService {
       return this._formatRows(res);
     }
 
+    // Normalize Arabic/Persian digits so typing/scanning Arabic numbers matches ASCII barcodes.
+    const normalizedQ = String(q).replace(/[٠-٩۰-۹]/g, (ch) => {
+      const idx = '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(ch);
+      return idx >= 0 ? String(idx % 10) : ch;
+    });
     // Escape before ANY interpolation: sql.js exec() runs multiple statements,
     // so a crafted barcode containing a quote could otherwise run arbitrary SQL.
-    const safeQ = String(q).replace(/'/g, "''");
+    const safeQ = normalizedQ.replace(/'/g, "''");
 
     // Exact barcode match (Indexed lookup in 0.1ms)
     const exactBarcode = this.db.exec(`SELECT * FROM medicines WHERE barcode = '${safeQ}' LIMIT 1`);
@@ -1622,6 +1769,93 @@ class SQLiteService {
     const res = this.db.exec(`SELECT * FROM medicines WHERE id = ${safeId} LIMIT 1`);
     const rows = this._formatRows(res);
     return rows[0] || null;
+  }
+
+  async getDistinctCategories() {
+    await this.init();
+    try {
+      const res = this.db.exec(
+        `SELECT DISTINCT category FROM medicines WHERE category IS NOT NULL AND TRIM(category) != '' ORDER BY category ASC`
+      );
+      return this._formatRows(res).map((r) => r.category).filter(Boolean);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async getAlternativeMedicines(medicine, limit = 40) {
+    await this.init();
+    if (!medicine || typeof medicine !== 'object') return [];
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 40));
+    const medId = Number(medicine.id) || 0;
+    const genericToken = medicine.generic_name
+      ? String(medicine.generic_name).split('+')[0].trim().toLowerCase()
+      : '';
+    const category = String(medicine.category || '').trim();
+
+    if (!genericToken && !category) return [];
+
+    try {
+      const cols = `id, trade_name, trade_name_ar, generic_name, barcode, price_box, price_strip, price_unit, strips_per_box, units_per_strip, stock_boxes, stock_strips, stock_units, shelf, category, unit_type, expiry`;
+      let res;
+      if (genericToken) {
+        const pattern = `%${genericToken}%`;
+        res = this.db.exec(
+          `SELECT ${cols} FROM medicines
+           WHERE id != ? AND LOWER(COALESCE(generic_name, '')) LIKE ?
+           ORDER BY CASE WHEN (COALESCE(stock_boxes,0) > 0 OR COALESCE(stock_strips,0) > 0 OR COALESCE(stock_units,0) > 0) THEN 0 ELSE 1 END, id ASC
+           LIMIT ?`,
+          [medId, pattern, safeLimit]
+        );
+      } else {
+        res = this.db.exec(
+          `SELECT ${cols} FROM medicines
+           WHERE id != ? AND category = ?
+           ORDER BY CASE WHEN (COALESCE(stock_boxes,0) > 0 OR COALESCE(stock_strips,0) > 0 OR COALESCE(stock_units,0) > 0) THEN 0 ELSE 1 END, id ASC
+           LIMIT ?`,
+          [medId, category, safeLimit]
+        );
+      }
+      return this._formatRows(res);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async getShortageMedicines({ includeFullCatalog = false, limit = 2000 } = {}) {
+    await this.init();
+    const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 2000));
+    const cols = `id, trade_name, trade_name_ar, generic_name, barcode, price_box, price_strip, strips_per_box, units_per_strip, stock_boxes, stock_strips, stock_units, reorder_level, preferred_supplier, shelf, category, unit_type, expiry`;
+    // Effective boxes = stock_boxes + stock_strips/strips_per_box + stock_units/(strips_per_box*units_per_strip)
+    const effStockExpr = `(COALESCE(stock_boxes, 0) + (CAST(COALESCE(stock_strips, 0) AS REAL) / MAX(1, COALESCE(strips_per_box, 1))) + (CAST(COALESCE(stock_units, 0) AS REAL) / MAX(1, COALESCE(strips_per_box, 1) * COALESCE(units_per_strip, 1))))`;
+    const reorderExpr = `(CASE WHEN COALESCE(reorder_level, 0) > 0 THEN reorder_level ELSE 5 END)`;
+
+    try {
+      let sql;
+      if (includeFullCatalog) {
+        sql = `
+          SELECT ${cols} FROM medicines
+          WHERE ${effStockExpr} <= ${reorderExpr}
+          ORDER BY ${effStockExpr} ASC, id ASC
+          LIMIT ${safeLimit}
+        `;
+      } else {
+        sql = `
+          SELECT ${cols} FROM medicines
+          WHERE ${effStockExpr} <= ${reorderExpr}
+            AND (
+              ${effStockExpr} > 0
+              OR id IN (SELECT DISTINCT medicine_id FROM purchase_items WHERE medicine_id IS NOT NULL)
+              OR id IN (SELECT DISTINCT medicine_id FROM invoice_items WHERE medicine_id IS NOT NULL)
+            )
+          ORDER BY ${effStockExpr} ASC, id ASC
+          LIMIT ${safeLimit}
+        `;
+      }
+      return this._formatRows(this.db.exec(sql));
+    } catch (e) {
+      return [];
+    }
   }
 
   async getAllMedicines(limit = 100) {
@@ -2099,7 +2333,7 @@ class SQLiteService {
 
         const med = medRows[0];
         const spb = Math.max(1, parseInt(med.strips_per_box, 10) || 1);
-        const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 10);
+        const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 1);
         medicineInfo.set(medicineId, { med, spb, ups });
 
         const itemUnit = item.unitType || (item.is_strip ? 'strip' : 'box');
@@ -2184,8 +2418,13 @@ class SQLiteService {
           );
         } else if (paymentMethod === 'مختلط') {
           this.db.run(
-            `UPDATE shifts SET cash_sales = cash_sales + ?, credit_sales = credit_sales + ?, total_sales = total_sales + ? WHERE id = ?`,
-            [paidCash, paidCredit, totalRetail, shiftId]
+            `UPDATE shifts
+             SET cash_sales = cash_sales + ?,
+                 visa_sales = visa_sales + ?,
+                 credit_sales = credit_sales + ?,
+                 total_sales = total_sales + ?
+             WHERE id = ?`,
+            [paidCash, paidCard, paidCredit, totalRetail, shiftId]
           );
 
           if (paidCredit > 0) {
@@ -2218,7 +2457,6 @@ class SQLiteService {
       }
 
       this.db.run('COMMIT;');
-      this.saveToDisk();
       this._enqueueSync('invoice', invoiceId, 'CREATE', {
         id: invoiceId,
         shift_id: shiftId,
@@ -2236,6 +2474,8 @@ class SQLiteService {
         date_time: dateTime,
         items
       }, shiftId);
+      // Power-loss durability: flush and fsync to physical disk BEFORE returning success.
+      await this.flushToDisk();
       console.log(`✅ Invoice ${invoiceId} saved: ${items.length} items, total ${totalRetail}, shift ${shiftId}.`);
 
       // Return the final persisted invoice (id may differ from the requested one)
@@ -2384,9 +2624,10 @@ class SQLiteService {
     try {
       if (safeId) {
         rows = this._formatRows(this.db.exec(`
-          SELECT id, batch_no, expiry, quantity, bonus, unit_net_cost, net_box_price, price_box
+          SELECT id, batch_no, expiry, quantity, bonus, remainder_units, unit_net_cost, net_box_price, price_box
           FROM purchase_items
-          WHERE medicine_id = ${safeId} AND (quantity > 0 OR bonus > 0)
+          WHERE medicine_id = ${safeId}
+            AND (COALESCE(quantity, 0) > 0 OR COALESCE(bonus, 0) > 0 OR COALESCE(remainder_units, 0) > 0)
         `));
       }
     } catch (e) { rows = []; }
@@ -2400,11 +2641,12 @@ class SQLiteService {
     const state = rows.map((r) => {
       const qty = Math.max(0, Number(r.quantity) || 0);
       const bonus = Math.max(0, Number(r.bonus) || 0);
+      const remUnits = Math.max(0, Number(r.remainder_units) || 0);
       const boxes = qty + bonus;
       const frozen = Number(r.unit_net_cost) || 0;
       const netBox = Number(r.net_box_price) || Number(r.price_box) || 0;
       const boxCost = frozen > 0 ? frozen : (boxes > 0 ? (netBox * qty / boxes) : netBox);
-      return { id: r.id, units: boxes * perBoxUnits, boxCost };
+      return { id: r.id, units: boxes * perBoxUnits + remUnits, boxCost };
     }).filter((r) => r.units > 0);
 
     return { rows: state, perBoxUnits };
@@ -2441,10 +2683,15 @@ class SQLiteService {
       const safeId = Number(medicineId);
       if (!safeId) return null;
       const rows = this._formatRows(
-        this.db.exec(`SELECT id, batch_no, expiry, quantity, bonus FROM purchase_items WHERE medicine_id = ${safeId} AND (quantity > 0 OR bonus > 0)`)
+        this.db.exec(`
+          SELECT id, batch_no, expiry, quantity, bonus, remainder_units
+          FROM purchase_items
+          WHERE medicine_id = ${safeId}
+            AND (COALESCE(quantity, 0) > 0 OR COALESCE(bonus, 0) > 0 OR COALESCE(remainder_units, 0) > 0)
+        `)
       );
       if (!rows || rows.length === 0) return null;
-      rows.sort((a, b) => this._normalizeExpiry(a.expiry).localeCompare(this._normalizeExpiry(b.expiry)));
+      rows.sort((a, b) => this._normalizeExpiry(a.expiry).localeCompare(this._normalizeExpiry(b.expiry)) || (Number(a.id) - Number(b.id)));
       return rows[0];
     } catch (e) {
       return null;
@@ -2458,15 +2705,20 @@ class SQLiteService {
       if (!safeId || soldUnits <= 0) return;
 
       const rows = this._formatRows(
-        this.db.exec(`SELECT id, quantity, bonus, expiry, batch_no FROM purchase_items WHERE medicine_id = ${safeId} AND (quantity > 0 OR bonus > 0)`)
+        this.db.exec(`
+          SELECT id, quantity, bonus, remainder_units, expiry, batch_no
+          FROM purchase_items
+          WHERE medicine_id = ${safeId}
+            AND (COALESCE(quantity, 0) > 0 OR COALESCE(bonus, 0) > 0 OR COALESCE(remainder_units, 0) > 0)
+        `)
       );
       if (!rows || rows.length === 0) return;
 
-      // Sort by normalized expiry date ASC (Earliest expiring first)
+      // Sort by normalized expiry date ASC (Earliest expiring first, id tie-break)
       rows.sort((a, b) => {
         const ea = this._normalizeExpiry(a.expiry);
         const eb = this._normalizeExpiry(b.expiry);
-        return ea.localeCompare(eb);
+        return ea.localeCompare(eb) || (Number(a.id) - Number(b.id));
       });
 
       let remainingUnitsToDeduct = soldUnits;
@@ -2475,19 +2727,26 @@ class SQLiteService {
       for (const b of rows) {
         if (remainingUnitsToDeduct <= 0) break;
         const totalBatchBoxes = Math.max(0, (Number(b.quantity) || 0) + (Number(b.bonus) || 0));
-        const batchUnitsAvailable = totalBatchBoxes * upPerBox;
+        const existingRemainder = Math.max(0, Number(b.remainder_units) || 0);
+        const batchUnitsAvailable = totalBatchBoxes * upPerBox + existingRemainder;
         if (batchUnitsAvailable <= 0) continue;
 
         if (batchUnitsAvailable <= remainingUnitsToDeduct) {
           // Deplete this entire batch
-          this.db.run(`UPDATE purchase_items SET quantity = 0, bonus = 0 WHERE id = ${b.id}`);
+          this.db.run(
+            `UPDATE purchase_items SET quantity = 0, bonus = 0, remainder_units = 0 WHERE id = ?`,
+            [b.id]
+          );
           remainingUnitsToDeduct -= batchUnitsAvailable;
         } else {
-          // Partially deduct from this batch
+          // Partially deduct from this batch using exact sub-box remainder_units
           const remUnits = batchUnitsAvailable - remainingUnitsToDeduct;
           const newBoxes = Math.floor(remUnits / upPerBox);
-          const bonusFrac = (remUnits % upPerBox) > 0 ? 1 : 0; // retain remainder as box
-          this.db.run(`UPDATE purchase_items SET quantity = ?, bonus = ? WHERE id = ?`, [newBoxes, bonusFrac, b.id]);
+          const newRemainderUnits = remUnits % upPerBox;
+          this.db.run(
+            `UPDATE purchase_items SET quantity = ?, bonus = 0, remainder_units = ? WHERE id = ?`,
+            [newBoxes, newRemainderUnits, b.id]
+          );
           remainingUnitsToDeduct = 0;
         }
       }
@@ -2506,13 +2765,27 @@ class SQLiteService {
       if (!safeId) return;
 
       const rows = this._formatRows(
-        this.db.exec(`SELECT expiry FROM purchase_items WHERE medicine_id = ${safeId} AND (quantity > 0 OR bonus > 0) AND expiry IS NOT NULL AND expiry != ''`)
+        this.db.exec(`
+          SELECT id, expiry FROM purchase_items
+          WHERE medicine_id = ${safeId}
+            AND (COALESCE(quantity, 0) > 0 OR COALESCE(bonus, 0) > 0 OR COALESCE(remainder_units, 0) > 0)
+            AND expiry IS NOT NULL AND expiry != ''
+        `)
       );
 
       if (rows && rows.length > 0) {
-        rows.sort((a, b) => this._normalizeExpiry(a.expiry).localeCompare(this._normalizeExpiry(b.expiry)));
+        rows.sort((a, b) => this._normalizeExpiry(a.expiry).localeCompare(this._normalizeExpiry(b.expiry)) || (Number(a.id) - Number(b.id)));
         const nearest = rows[0].expiry;
         this.db.run(`UPDATE medicines SET expiry = ? WHERE id = ?`, [nearest, safeId]);
+      } else {
+        // Clear stale expiry when all batches and shelf stock are depleted
+        const medRows = this._formatRows(
+          this.db.exec(`SELECT stock_boxes, stock_strips, stock_units FROM medicines WHERE id = ${safeId} LIMIT 1`)
+        );
+        const m = medRows && medRows[0];
+        if (m && (Number(m.stock_boxes) || 0) <= 0 && (Number(m.stock_strips) || 0) <= 0 && (Number(m.stock_units) || 0) <= 0) {
+          this.db.run(`UPDATE medicines SET expiry = NULL WHERE id = ?`, [safeId]);
+        }
       }
     } catch (e) {
       console.warn('Sync nearest expiry error:', e);
@@ -2715,10 +2988,10 @@ class SQLiteService {
       }
 
       this.db.run('COMMIT;');
-      this.saveToDisk();
       this._enqueueSync('customer_payment', receiptData?.receiptNo || customerId, 'CREATE', {
         customerId, amountPaid: effectiveAmount, paymentMethod, receiptNo: receiptData?.receiptNo
       });
+      await this.flushToDisk();
       console.log(`✅ Customer ${customerId} paid ${effectiveAmount} EGP (Drawer Expected Cash updated).`);
     } catch (e) {
       this.db.run('ROLLBACK;');
@@ -2776,10 +3049,10 @@ class SQLiteService {
       );
 
       this.db.run('COMMIT;');
-      this.saveToDisk();
       this._enqueueSync('expense', `${shiftId}-${Date.now()}`, 'CREATE', {
         amount: parsedAmount, reason, cashierName, shiftId
       }, shiftId);
+      await this.flushToDisk();
       console.log(`✅ Expense of ${parsedAmount} recorded (Drawer expected cash reduced).`);
     } catch (e) {
       this.db.run('ROLLBACK;');
@@ -2834,13 +3107,13 @@ class SQLiteService {
     }
 
     const currentShift = await this.getCurrentShift();
-    const shiftId = refundData.shift_id || currentShift?.id || '';
+    // Always charge the active OPEN shift — never allow a caller to mutate a closed shift's Z-report.
+    const shiftId = currentShift?.id ? String(currentShift.id) : '';
     if (!shiftId) {
       throw new Error('لا يمكن تسجيل مرتجع بيع بدون وجود وردية مفتوحة!');
     }
 
-    const safeInvId = invoiceId.replace(/'/g, "''");
-    const invRows = this._formatRows(this.db.exec(`SELECT * FROM invoices WHERE id = '${safeInvId}' LIMIT 1`));
+    const invRows = this._formatRows(this.db.exec('SELECT * FROM invoices WHERE id = ? LIMIT 1', [invoiceId]));
     if (invRows.length === 0) {
       throw new Error(`الفاتورة رقم #${invoiceId} غير موجودة في قاعدة البيانات.`);
     }
@@ -2853,7 +3126,7 @@ class SQLiteService {
     const paymentMethod = origInvoice.payment_method || 'كاش';
 
     // Verify previously refunded amount
-    const prevRefundsRes = this.db.exec(`SELECT refund_amount, items_json FROM sale_refunds WHERE invoice_id = '${safeInvId}'`);
+    const prevRefundsRes = this.db.exec('SELECT refund_amount, items_json FROM sale_refunds WHERE invoice_id = ?', [invoiceId]);
     const prevRefunds = this._formatRows(prevRefundsRes);
     const prevRefundedAmount = prevRefunds.reduce((sum, r) => sum + (Number(r.refund_amount) || 0), 0);
     const remainingEligibleAmount = Math.max(0, origTotal - prevRefundedAmount);
@@ -2874,7 +3147,7 @@ class SQLiteService {
     const cashierName = String(refundData.cashier_name || this._currentUser?.full_name || 'الكاشير').trim();
 
     // Fetch original items from invoice_items directly — never trust client list blindly
-    const origItemsRes = this.db.exec(`SELECT * FROM invoice_items WHERE invoice_id = '${safeInvId}'`);
+    const origItemsRes = this.db.exec('SELECT * FROM invoice_items WHERE invoice_id = ?', [invoiceId]);
     const origInvoiceItems = this._formatRows(origItemsRes);
 
     // Sum previously refunded quantities per (medicine_id, unit_type)
@@ -2890,7 +3163,8 @@ class SQLiteService {
     }
 
     // Determine items to refund
-    const incomingItems = Array.isArray(refundData.items) && refundData.items.length > 0 ? refundData.items : origInvoiceItems;
+    const hasExplicitItems = Array.isArray(refundData.items) && refundData.items.length > 0;
+    const incomingItems = hasExplicitItems ? refundData.items : origInvoiceItems;
     const isFullRemainingRequested = Math.abs(refundAmount - remainingEligibleAmount) <= 0.01;
 
     const validatedItemsToRefund = [];
@@ -2912,7 +3186,8 @@ class SQLiteService {
       const remainingQty = Math.max(0, origQty - alreadyReturned);
 
       let qtyToReturn = Number(inc.quantity) || 0;
-      if (isFullRemainingRequested && (qtyToReturn <= 0 || qtyToReturn > remainingQty)) {
+      // Only auto-cap remaining qty when caller didn't pass explicit items (full-invoice fallback)
+      if (!hasExplicitItems && isFullRemainingRequested && (qtyToReturn <= 0 || qtyToReturn > remainingQty)) {
         qtyToReturn = remainingQty;
       }
 
@@ -2921,6 +3196,8 @@ class SQLiteService {
       }
 
       if (qtyToReturn > 0) {
+        // Track cumulative return inside this same payload to block duplicate-line double restock
+        previouslyRefundedQtyMap.set(key, alreadyReturned + qtyToReturn);
         validatedItemsToRefund.push({
           medicine_id: medId,
           is_strip: uType === 'strip' ? 1 : 0,
@@ -2974,7 +3251,7 @@ class SQLiteService {
 
         const med = medRows[0];
         const spb = Math.max(1, parseInt(med.strips_per_box, 10) || 1);
-        const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 10);
+        const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 1);
         let boxes = Math.max(0, parseInt(med.stock_boxes, 10) || 0);
         let strips = Math.max(0, parseInt(med.stock_strips, 10) || 0);
         let units = Math.max(0, parseInt(med.stock_units, 10) || 0);
@@ -3004,42 +3281,43 @@ class SQLiteService {
 
       // 3. Deduct from Shift and/or Customer Balance according to original payment method
       // Note: Drawer cash is deducted from the CURRENT open shift because actual cash is given out now.
+      // Never clamp cash_sales to 0: cross-shift cash refunds paid from opening_cash MUST reduce expected_cash!
       if (paymentMethod === 'كاش') {
         this.db.run(
           `UPDATE shifts
-           SET cash_sales = CASE WHEN cash_sales >= ? THEN cash_sales - ? ELSE 0 END,
-               total_sales = CASE WHEN total_sales >= ? THEN total_sales - ? ELSE 0 END
+           SET cash_sales = cash_sales - ?,
+               total_sales = total_sales - ?
            WHERE id = ?`,
-          [refundAmount, refundAmount, refundAmount, refundAmount, shiftId]
+          [refundAmount, refundAmount, shiftId]
         );
-        // Recompute in a SECOND statement: SQLite evaluates every SET expression
-        // against the OLD row, so the expected drawer cash would otherwise keep
-        // the pre-refund cash_sales (the drawer showed 58 EGP too much).
         this.db.run(
           'UPDATE shifts SET expected_cash = opening_cash + cash_sales + debt_collections - petty_expenses WHERE id = ?',
           [shiftId]
         );
       } else if (paymentMethod === 'فيزا') {
-        this.db.run(`
-          UPDATE shifts 
-          SET visa_sales = CASE WHEN visa_sales >= ${refundAmount} THEN visa_sales - ${refundAmount} ELSE 0 END,
-              total_sales = CASE WHEN total_sales >= ${refundAmount} THEN total_sales - ${refundAmount} ELSE 0 END
-          WHERE id = '${shiftId}'
-        `);
+        this.db.run(
+          `UPDATE shifts
+           SET visa_sales = visa_sales - ?,
+               total_sales = total_sales - ?
+           WHERE id = ?`,
+          [refundAmount, refundAmount, shiftId]
+        );
       } else if (paymentMethod === 'إنستاباي') {
-        this.db.run(`
-          UPDATE shifts 
-          SET instapay_sales = CASE WHEN instapay_sales >= ${refundAmount} THEN instapay_sales - ${refundAmount} ELSE 0 END,
-              total_sales = CASE WHEN total_sales >= ${refundAmount} THEN total_sales - ${refundAmount} ELSE 0 END
-          WHERE id = '${shiftId}'
-        `);
+        this.db.run(
+          `UPDATE shifts
+           SET instapay_sales = instapay_sales - ?,
+               total_sales = total_sales - ?
+           WHERE id = ?`,
+          [refundAmount, refundAmount, shiftId]
+        );
       } else if (paymentMethod === 'آجل') {
-        this.db.run(`
-          UPDATE shifts 
-          SET credit_sales = CASE WHEN credit_sales >= ${refundAmount} THEN credit_sales - ${refundAmount} ELSE 0 END,
-              total_sales = CASE WHEN total_sales >= ${refundAmount} THEN total_sales - ${refundAmount} ELSE 0 END
-          WHERE id = '${shiftId}'
-        `);
+        this.db.run(
+          `UPDATE shifts
+           SET credit_sales = credit_sales - ?,
+               total_sales = total_sales - ?
+           WHERE id = ?`,
+          [refundAmount, refundAmount, shiftId]
+        );
         if (origInvoice.customer_name) {
           this._applyCreditRefund(
             origInvoice.customer_name,
@@ -3074,18 +3352,12 @@ class SQLiteService {
 
         this.db.run(
           `UPDATE shifts
-           SET cash_sales = CASE WHEN cash_sales >= ? THEN cash_sales - ? ELSE 0 END,
-               credit_sales = CASE WHEN credit_sales >= ? THEN credit_sales - ? ELSE 0 END,
-               visa_sales = CASE WHEN visa_sales >= ? THEN visa_sales - ? ELSE 0 END,
-               total_sales = CASE WHEN total_sales >= ? THEN total_sales - ? ELSE 0 END
+           SET cash_sales = cash_sales - ?,
+               credit_sales = credit_sales - ?,
+               visa_sales = visa_sales - ?,
+               total_sales = total_sales - ?
            WHERE id = ?`,
-          [
-            refundCash, refundCash,
-            refundCredit, refundCredit,
-            refundCard, refundCard,
-            refundAmount, refundAmount,
-            shiftId
-          ]
+          [refundCash, refundCredit, refundCard, refundAmount, shiftId]
         );
         this.db.run(
           'UPDATE shifts SET expected_cash = opening_cash + cash_sales + debt_collections - petty_expenses WHERE id = ?',
@@ -3105,7 +3377,7 @@ class SQLiteService {
 
       // 4. Update Invoice Status if fully refunded
       if ((prevRefundedAmount + refundAmount) >= (origTotal - 0.01)) {
-        this.db.run(`UPDATE invoices SET status = 'REFUNDED' WHERE id = '${safeInvId}'`);
+        this.db.run(`UPDATE invoices SET status = 'REFUNDED' WHERE id = ?`, [invoiceId]);
       }
 
       // 5. Record Audit Log
@@ -3118,7 +3390,6 @@ class SQLiteService {
       );
 
       this.db.run('COMMIT;');
-      this.saveToDisk();
       this._enqueueSync('sale_refund', refundId, 'CREATE', {
         id: refundId,
         invoice_id: invoiceId,
@@ -3130,6 +3401,7 @@ class SQLiteService {
         date_time: nowIso,
         items: cleanItemsJson
       }, shiftId);
+      await this.flushToDisk();
 
       return { success: true, refundId, refundAmount };
     } catch (err) {
@@ -3336,56 +3608,88 @@ class SQLiteService {
     stmt.run([id, shift_number, cashier_name, opened_at, opening_cash, opening_cash, opening_cash]);
     stmt.free();
 
-    this.saveToDisk();
     this._enqueueSync('shift', id, 'OPEN', { id, shift_number, cashier_name, opened_at, opening_cash }, id);
+    await this.flushToDisk();
     return shiftData;
   }
 
   async closeShift(shiftIdOrData, actualCashParam) {
     await this.init();
     this._requirePermission('canCloseShift');
-    let shiftId = typeof shiftIdOrData === 'object' ? shiftIdOrData.id : shiftIdOrData;
-    let actualCashCounted = typeof shiftIdOrData === 'object' 
-      ? (shiftIdOrData.actual_cash !== undefined ? shiftIdOrData.actual_cash : actualCashParam) 
+    const requestedId = String(
+      typeof shiftIdOrData === 'object' && shiftIdOrData !== null ? (shiftIdOrData.id || '') : (shiftIdOrData || '')
+    ).trim();
+    const actualCashCounted = typeof shiftIdOrData === 'object' && shiftIdOrData !== null
+      ? (shiftIdOrData.actual_cash !== undefined ? shiftIdOrData.actual_cash : actualCashParam)
       : actualCashParam;
 
-    const current = (await this.getCurrentShift()) || {};
-    const shift = (typeof shiftIdOrData === 'object') 
-      ? { ...current, ...shiftIdOrData } 
-      : (current.id === shiftId ? current : { id: shiftId, opening_cash: 500, cash_sales: 0, debt_collections: 0, petty_expenses: 0 });
-    
-    // Strict Cash Calculation:
+    // Fetch the authoritative shift row from SQLite — never trust caller-supplied sales totals
+    let dbShift = null;
+    if (requestedId) {
+      const rows = this._formatRows(this.db.exec('SELECT * FROM shifts WHERE id = ? LIMIT 1', [requestedId]));
+      dbShift = rows[0] || null;
+    } else {
+      dbShift = await this.getCurrentShift();
+    }
+
+    if (!dbShift) {
+      throw new Error('الوردية المطلوب إغلاقها غير موجودة.');
+    }
+    if (dbShift.status === 'CLOSED') {
+      throw new Error(`الوردية #${dbShift.id} مغلقة مسبقاً.`);
+    }
+
+    const shiftId = String(dbShift.id);
+    const openingCash = Number(dbShift.opening_cash) || 0;
+    const cashSales = Number(dbShift.cash_sales) || 0;
+    const visaSales = Number(dbShift.visa_sales) || 0;
+    const instapaySales = Number(dbShift.instapay_sales) || 0;
+    const creditSales = Number(dbShift.credit_sales) || 0;
+    const totalSales = Number(dbShift.total_sales) || 0;
+    const debtCollections = Number(dbShift.debt_collections) || 0;
+    const pettyExpenses = Number(dbShift.petty_expenses) || 0;
+
+    // Strict Cash Calculation from authoritative DB row:
     // Expected Cash = opening_cash + cash_sales (CASH ONLY) + debt_collections - petty_expenses
-    const expected = (shift.opening_cash || 0) + (shift.cash_sales || 0) + (shift.debt_collections || 0) - (shift.petty_expenses || 0);
-    const counted = parseFloat(actualCashCounted) || 0;
-    const discrepancy = counted - expected;
+    const expected = Math.round((openingCash + cashSales + debtCollections - pettyExpenses) * 100) / 100;
+    const parsedCounted = parseFloat(actualCashCounted);
+    const counted = Number.isFinite(parsedCounted) ? Math.round(parsedCounted * 100) / 100 : 0;
+    const discrepancy = Math.round((counted - expected) * 100) / 100;
     const closedAt = new Date().toISOString();
 
-    this.db.run(`
-      UPDATE shifts SET
-        closed_at = '${closedAt}',
-        expected_cash = ${expected},
-        actual_cash = ${counted},
-        discrepancy = ${discrepancy},
-        status = 'CLOSED'
-      WHERE id = '${shiftId}' OR status = 'OPEN'
-    `);
+    this.db.run('BEGIN TRANSACTION;');
+    try {
+      this.db.run(
+        `UPDATE shifts SET
+          closed_at = ?,
+          expected_cash = ?,
+          actual_cash = ?,
+          discrepancy = ?,
+          status = 'CLOSED'
+        WHERE id = ? AND status = 'OPEN'`,
+        [closedAt, expected, counted, discrepancy, shiftId]
+      );
+      this.db.run('COMMIT;');
+    } catch (e) {
+      this.db.run('ROLLBACK;');
+      throw e;
+    }
 
     this._enqueueSync('shift', shiftId, 'CLOSE', {
       id: shiftId,
-      shift_number: shift.shift_number || null,
-      cashier_name: shift.cashier_name || null,
-      opened_at: shift.opened_at || null,
+      shift_number: dbShift.shift_number || null,
+      cashier_name: dbShift.cashier_name || null,
+      opened_at: dbShift.opened_at || null,
       closed_at: closedAt,
       status: 'CLOSED',
-      opening_cash: shift.opening_cash || 0,
-      cash_sales: shift.cash_sales || 0,
-      visa_sales: shift.visa_sales || 0,
-      instapay_sales: shift.instapay_sales || 0,
-      credit_sales: shift.credit_sales || 0,
-      total_sales: shift.total_sales || 0,
-      debt_collections: shift.debt_collections || 0,
-      petty_expenses: shift.petty_expenses || 0,
+      opening_cash: openingCash,
+      cash_sales: cashSales,
+      visa_sales: visaSales,
+      instapay_sales: instapaySales,
+      credit_sales: creditSales,
+      total_sales: totalSales,
+      debt_collections: debtCollections,
+      petty_expenses: pettyExpenses,
       expected_cash: expected,
       actual_cash: counted,
       discrepancy
@@ -3408,7 +3712,8 @@ class SQLiteService {
     }
 
     return {
-      ...shift,
+      ...dbShift,
+      status: 'CLOSED',
       closed_at: closedAt,
       expected_cash: expected,
       actual_cash: counted,
@@ -3484,7 +3789,7 @@ class SQLiteService {
 
     // For each purchase, fetch its line items
     for (const pur of purchases) {
-      const pItemsRes = this.db.exec(`SELECT * FROM purchase_items WHERE purchase_id = '${pur.id}'`);
+      const pItemsRes = this.db.exec('SELECT * FROM purchase_items WHERE purchase_id = ?', [pur.id]);
       pur.items = this._formatRows(pItemsRes);
     }
 
@@ -3537,7 +3842,10 @@ class SQLiteService {
     const total_sales = shift.total_sales || (cash_sales + visa_sales + instapay_sales + credit_sales);
     const debt_collections = shift.debt_collections || 0;
     const petty_expenses = shift.petty_expenses || 0;
-    const expected_cash = shift.expected_cash || (opening_cash + cash_sales + debt_collections - petty_expenses - customer_refunds_total);
+    const expected_cash =
+      shift.expected_cash !== null && shift.expected_cash !== undefined
+        ? Number(shift.expected_cash)
+        : Math.round((opening_cash + cash_sales + debt_collections - petty_expenses) * 100) / 100;
     const actual_cash = shift.actual_cash !== undefined ? shift.actual_cash : expected_cash;
     const discrepancy = actual_cash - expected_cash;
 
@@ -3599,7 +3907,10 @@ class SQLiteService {
       // complete on any phone without internet.
       if (!String(settings.syncEndpoint || '').trim()) {
         const autoEndpoint = getSyncEndpoint();
-        if (autoEndpoint) settings.syncEndpoint = autoEndpoint;
+        // Offline-first: never auto-fill a public internet endpoint when cloud sync is OFF.
+        if (autoEndpoint && (settings.enableCloudSync === true || isPrivateHost(autoEndpoint))) {
+          settings.syncEndpoint = autoEndpoint;
+        }
       }
       return settings;
     } catch (e) {
@@ -3677,7 +3988,7 @@ class SQLiteService {
       lastSyncedAt: lastSynced,
       lastCloudSyncedAt: lastCloudSynced,
       endpointConfigured: !!endpoint,
-      cloudEnabled: settings.enableCloudSync !== false,
+      cloudEnabled: settings.enableCloudSync === true,
       totalQueued: Number(
         this._formatRows(this.db.exec('SELECT COUNT(*) AS c FROM sync_queue'))[0]?.c || 0
       )
@@ -3739,12 +4050,15 @@ class SQLiteService {
 
     // 1. The LAN server (same network — reachable without internet).
     if (localBase) addTarget(`${localBase}/api/pharmacy/sync`, false);
-    // 2. A manually configured endpoint (may be a custom cloud server).
+    // 2. A manually configured endpoint (private LAN always allowed; public cloud requires enableCloudSync === true).
     if (endpoint && (!localBase || !endpoint.startsWith(localBase))) {
-      addTarget(endpoint, !isPrivateHost(endpoint));
+      const isCloudEndpoint = !isPrivateHost(endpoint);
+      if (!isCloudEndpoint || settings.enableCloudSync === true) {
+        addTarget(endpoint, isCloudEndpoint);
+      }
     }
-    // 3. The permanent cloud host — the owner's remote view.
-    if (settings.enableCloudSync !== false) {
+    // 3. The permanent cloud host — opt-in ONLY for online pharmacies.
+    if (settings.enableCloudSync === true) {
       const cloudBase = getPermanentReportBaseUrl();
       if (cloudBase) addTarget(`${cloudBase}/api/pharmacy/sync`, true);
     }
@@ -3913,8 +4227,10 @@ class SQLiteService {
       if (!endpoints.includes(clean)) endpoints.push(clean);
     };
     addEndpoint(getLocalSnapshotEndpoint());
-    if (settings.enableCloudSync !== false) addEndpoint(getCloudSnapshotEndpoint());
-    if (endpoints.length === 0) addEndpoint(getSnapshotEndpoint());
+    if (settings.enableCloudSync === true) {
+      addEndpoint(getCloudSnapshotEndpoint());
+      if (endpoints.length === 0) addEndpoint(getSnapshotEndpoint());
+    }
 
     if (endpoints.length === 0) {
       return { success: false, error: 'لا يوجد سيرفر تقارير مفعّل' };
@@ -4152,12 +4468,13 @@ class SQLiteService {
     await this.init();
     const settings = this._getSyncSettings();
     const hasLocal = !!getLocalSnapshotEndpoint();
-    const hasCloud = settings.enableCloudSync !== false && !!getCloudSnapshotEndpoint();
-    if (!hasLocal && !hasCloud && !getSnapshotEndpoint()) {
-      return { success: false, skipped: true, error: 'لا يوجد سيرفر تقارير مفعّل' };
-    }
-    if (!hasLocal && !hasCloud && settings.enableCloudSync === false) {
-      return { success: false, skipped: true, error: 'المزامنة السحابية متوقفة' };
+    const hasCloud = settings.enableCloudSync === true && !!(getCloudSnapshotEndpoint() || getSnapshotEndpoint());
+    if (!hasLocal && !hasCloud) {
+      return {
+        success: false,
+        skipped: true,
+        error: settings.enableCloudSync === true ? 'لا يوجد سيرفر تقارير مفعّل' : 'الوضع الأوفلاين نشط (المزامنة السحابية متوقفة)'
+      };
     }
 
     return this.backfillReportSnapshot(options);
@@ -4318,64 +4635,74 @@ class SQLiteService {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
+      let newMedSeq = 0;
       for (const item of items) {
         // Freeze the real cost per box after discount + bonus at insert time.
         const paidBoxes = Math.max(0, Number(item.quantity) || 0);
         const bonusBoxes = Math.max(0, Number(item.bonus) || 0);
         const totalBoxes = paidBoxes + bonusBoxes;
         const lineNet = Number(item.total_net) || 0;
-        const netBox = Number(item.net_box_price) || Number(item.price_box) || 0;
+        const priceBox = Number(item.price_box) || 0;
+        const netBox = Number(item.net_box_price) || priceBox || 0;
         const unitNetCost = totalBoxes > 0
           ? Math.round(((lineNet > 0 ? lineNet / totalBoxes : (netBox * paidBoxes) / totalBoxes)) * 10000) / 10000
           : 0;
 
-        itemStmt.run([
-          id, item.medicine_id, item.trade_name, item.trade_name_ar,
-          item.quantity, item.bonus || 0, item.price_box,
-          item.discount_pct || 0, item.net_box_price,
-          item.total_net, item.batch_no || null, String(item.expiry).trim(),
-          unitNetCost
-        ]);
+        const addedBoxes = paidBoxes + bonusBoxes;
+        const itemExp = String(item.expiry || '').trim();
+        let resolvedMedId = Number(item.medicine_id) || null;
+        let createdNewMed = false;
 
-        // Augment stock in medicines
-        const addedBoxes = (item.quantity || 0) + (item.bonus || 0);
-        const itemExp = (item.expiry || '').trim();
-        if (item.medicine_id && addedBoxes > 0) {
-          this.db.run(`
-            UPDATE medicines 
-            SET stock_boxes = stock_boxes + ${addedBoxes},
-                price_box = CASE WHEN ${item.price_box} > 0 THEN ${item.price_box} ELSE price_box END,
-                expiry = CASE 
-                  WHEN expiry IS NULL OR expiry = '' THEN ? 
-                  ELSE expiry 
-                END
-            WHERE id = ${item.medicine_id}
-          `, [itemExp]);
-          this._syncMedicineNearestExpiry(item.medicine_id);
-        } else if (!item.medicine_id && item.trade_name_ar) {
+        // Create new medicine FIRST so purchase_items.medicine_id links to it (and avoid Date.now() PK collisions)
+        if (!resolvedMedId && item.trade_name_ar) {
           if (!String(item.barcode || '').trim()) {
             throw new Error(`الباركود إجباري للصنف الجديد [${item.trade_name_ar}].`);
           }
-          const newMedId = Date.now();
+          resolvedMedId = Date.now() + (++newMedSeq);
           const barcode = String(item.barcode).trim();
-          this.db.run(`
-            INSERT INTO medicines (id, trade_name, trade_name_ar, barcode, price_box, price_strip, strips_per_box, stock_boxes, stock_strips, shelf, category, reorder_level, expiry)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `, [newMedId, item.trade_name || item.trade_name_ar, item.trade_name_ar, barcode, item.price_box, parseFloat((item.price_box / 2).toFixed(2)), 2, addedBoxes, 0, 'A-01', 'أدوية عامة', 3, itemExp]);
+          this.db.run(
+            `INSERT INTO medicines (id, trade_name, trade_name_ar, barcode, price_box, price_strip, strips_per_box, stock_boxes, stock_strips, shelf, category, reorder_level, expiry)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [resolvedMedId, item.trade_name || item.trade_name_ar, item.trade_name_ar, barcode, priceBox, parseFloat((priceBox / 2).toFixed(2)), 2, addedBoxes, 0, 'A-01', 'أدوية عامة', 3, itemExp]
+          );
+          item.medicine_id = resolvedMedId;
+          createdNewMed = true;
+        }
+
+        itemStmt.run([
+          id, resolvedMedId, item.trade_name, item.trade_name_ar,
+          paidBoxes, bonusBoxes, priceBox,
+          Number(item.discount_pct) || 0, netBox,
+          lineNet, item.batch_no || null, itemExp,
+          unitNetCost
+        ]);
+
+        // Augment stock for existing medicines (parameterized SQL)
+        if (resolvedMedId && !createdNewMed && addedBoxes > 0) {
+          this.db.run(
+            `UPDATE medicines
+             SET stock_boxes = stock_boxes + ?,
+                 price_box = CASE WHEN ? > 0 THEN ? ELSE price_box END,
+                 expiry = CASE WHEN expiry IS NULL OR expiry = '' THEN ? ELSE expiry END
+             WHERE id = ?`,
+            [addedBoxes, priceBox, priceBox, itemExp, resolvedMedId]
+          );
+          this._syncMedicineNearestExpiry(resolvedMedId);
         }
       }
       itemStmt.free();
 
-      // 3. Update supplier balance if credit
-      if (payment_method === 'آجل' && currentSupplierId) {
-        this.db.run(`
-          UPDATE suppliers SET balance = balance + ${net_total}
-          WHERE id = ${currentSupplierId}
-        `);
+      // 3. Update supplier balance if credit (parameterized SQL)
+      const safeSupplierId = Number(currentSupplierId);
+      const safeNetTotal = Number(net_total) || 0;
+      if (payment_method === 'آجل' && Number.isFinite(safeSupplierId) && safeSupplierId > 0) {
+        this.db.run(
+          `UPDATE suppliers SET balance = balance + ? WHERE id = ?`,
+          [safeNetTotal, safeSupplierId]
+        );
       }
 
       this.db.run('COMMIT;');
-      this.saveToDisk();
       this._enqueueSync('purchase', id || `${Date.now()}`, 'CREATE', {
         id,
         shift_id: activeShiftId,
@@ -4390,6 +4717,7 @@ class SQLiteService {
         items_count: items.length,
         items
       }, activeShiftId);
+      await this.flushToDisk();
       return purchaseData;
     } catch (e) {
       this.db.run('ROLLBACK;');
@@ -4495,6 +4823,7 @@ class SQLiteService {
         pi.trade_name_ar,
         pi.quantity,
         pi.bonus,
+        pi.remainder_units,
         pi.price_box,
         pi.net_box_price,
         pi.batch_no,
@@ -4507,7 +4836,7 @@ class SQLiteService {
       FROM purchase_items pi
       LEFT JOIN purchases p ON p.id = pi.purchase_id
       LEFT JOIN medicines m ON m.id = pi.medicine_id
-      WHERE (COALESCE(pi.quantity, 0) > 0 OR COALESCE(pi.bonus, 0) > 0)
+      WHERE (COALESCE(pi.quantity, 0) > 0 OR COALESCE(pi.bonus, 0) > 0 OR COALESCE(pi.remainder_units, 0) > 0)
       ORDER BY pi.id DESC
     `);
     const rows = this._formatRows(res) || [];
@@ -4533,30 +4862,35 @@ class SQLiteService {
       return raw;
     };
 
-    const mapped = rows.map((r) => ({
-      id: r.id,
-      purchase_id: r.purchase_id,
-      medicine_id: r.medicine_id,
-      trade_name: r.trade_name,
-      trade_name_ar: r.trade_name_ar,
-      generic_name: r.generic_name || '',
-      shelf: r.shelf || '',
-      batch_no: r.batch_no,
-      expiry_date: normalizeExpiry(r.expiry),
-      quantity_boxes: (r.quantity || 0) + (r.bonus || 0),
-      quantity_strips: 0,
-      cost_box: r.net_box_price || (r.price_box || 0) * 0.75,
-      price_box: r.price_box || 0,
-      supplier_name: r.supplier_name || 'غير محدد',
-      is_manual: false
-    }));
+    const mapped = rows.map((r) => {
+      const ups = Math.max(1, parseInt(r.units_per_strip, 10) || 1);
+      const remUnits = Math.max(0, Number(r.remainder_units) || 0);
+      return {
+        id: r.id,
+        purchase_id: r.purchase_id,
+        medicine_id: r.medicine_id,
+        trade_name: r.trade_name,
+        trade_name_ar: r.trade_name_ar,
+        generic_name: r.generic_name || '',
+        shelf: r.shelf || '',
+        batch_no: r.batch_no,
+        expiry_date: normalizeExpiry(r.expiry),
+        quantity_boxes: (Number(r.quantity) || 0) + (Number(r.bonus) || 0),
+        quantity_strips: Math.floor(remUnits / ups),
+        remainder_units: remUnits,
+        cost_box: r.net_box_price || (r.price_box || 0) * 0.75,
+        price_box: r.price_box || 0,
+        supplier_name: r.supplier_name || 'غير محدد',
+        is_manual: false
+      };
+    });
 
     // A product whose stock and expiry were edited by hand has no purchase
     // batch behind it, so it never appeared in the expiry screen. Add one
     // virtual row per such medicine (only when no active batch covers it).
     const activeBatchMedicineIds = new Set(
       mapped
-        .filter((b) => (Number(b.quantity_boxes) || 0) > 0)
+        .filter((b) => (Number(b.quantity_boxes) || 0) > 0 || (Number(b.quantity_strips) || 0) > 0 || (Number(b.remainder_units) || 0) > 0)
         .map((b) => Number(b.medicine_id))
     );
     let manualRows = [];

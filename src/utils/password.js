@@ -42,6 +42,22 @@ export function validatePasswordPolicy(password, username = '') {
     };
   }
 
+  const lowerPwd = pwd.toLowerCase();
+  if (FORBIDDEN_PASSWORDS.some((bad) => bad.toLowerCase() === lowerPwd)) {
+    return {
+      valid: false,
+      error: 'كلمة المرور ضعيفة جداً أو شائعة الاستخدام — اختر كلمة مرور أقوى.'
+    };
+  }
+
+  const cleanUser = String(username || '').trim().toLowerCase();
+  if (cleanUser && lowerPwd === cleanUser) {
+    return {
+      valid: false,
+      error: 'لا يمكن أن تكون كلمة المرور مطابقة لاسم المستخدم.'
+    };
+  }
+
   return { valid: true };
 }
 
@@ -50,6 +66,7 @@ export function validatePasswordPolicy(password, username = '') {
  */
 function constantTimeEquals(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (b.length === 0) return a.length === 0;
   let diff = a.length ^ b.length;
   for (let i = 0; i < a.length; i++) {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i % b.length);
@@ -209,7 +226,11 @@ export async function verifyPassword(password, storedHash) {
   if (storedHash.startsWith('pbkdf2_sha256$')) {
     const parts = storedHash.split('$');
     if (parts.length === 4) {
-      const iters = parseInt(parts[1], 10) || 310000;
+      const iters = parseInt(parts[1], 10);
+      // Enforce strict bounds to block downgrade (iters=1) and CPU DoS (iters=1e9)
+      if (!Number.isInteger(iters) || iters < 10000 || iters > 2000000) {
+        return { valid: false, needsRehash: false };
+      }
       const saltU8 = base64ToU8(parts[2]);
       const storedKeyB64 = parts[3];
 

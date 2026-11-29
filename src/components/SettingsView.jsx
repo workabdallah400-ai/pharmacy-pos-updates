@@ -41,6 +41,7 @@ import {
 import { DEFAULT_SETTINGS } from '../data/mockSettings';
 import { playBarcodeBeep, playCashDrawerSound } from '../utils/sound';
 import { UsersManagementView } from './UsersManagementView';
+import { confirmDialog } from './ConfirmDialog';
 import { sqliteService } from '../db/sqliteService';
 import { hasPermission } from '../utils/permissions';
 import { initReportServer, getReportPreviewBaseUrl, getPermanentReportBaseUrl, buildLiveReportsUrl, buildDailySummaryUrl, buildMonthlySummaryUrl } from '../utils/reportServer';
@@ -77,7 +78,11 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
     return DEFAULT_SETTINGS;
   });
 
-  const [activeTab, setActiveTab] = useState(initialTab === 'cloud' || initialTab === 'security' ? 'receipt' : initialTab); // 'receipt', 'hardware', 'backup', 'users', 'audit', 'updates'
+  const normalizeSettingsTab = (tab) => {
+    const validTabs = ['receipt', 'hardware', 'backup', 'users', 'audit', 'updates'];
+    return validTabs.includes(tab) ? tab : 'receipt';
+  };
+  const [activeTab, setActiveTab] = useState(() => normalizeSettingsTab(initialTab));
   const [toastMessage, setToastMessage] = useState('');
   const [copiedKey, setCopiedKey] = useState(false);
   const [enteredLicenseKey, setEnteredLicenseKey] = useState(settings.licenseKey || '');
@@ -165,7 +170,7 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
   }, []);
   
   useEffect(() => {
-    setActiveTab(initialTab);
+    setActiveTab(normalizeSettingsTab(initialTab));
   }, [initialTab]);
 
   useEffect(() => {
@@ -439,14 +444,20 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
     }
   };
 
-  // 4. Restore Database from JSON
-  const handleRestoreBackup = (e) => {    const file = e.target.files?.[0];
+  // 4. Restore Database from JSON (import SQLite FIRST before updating localStorage)
+  const handleRestoreBackup = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
         const data = JSON.parse(event.target.result);
+        if (data.database) {
+          await sqliteService.importAllData(data.database);
+        }
+
         if (data.settings) {
           setSettings(data.settings);
           localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify(data.settings));
@@ -457,10 +468,6 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
         if (data.customers) localStorage.setItem('PHARMACY_CUSTOMERS_LIST', JSON.stringify(data.customers));
         if (data.shiftsHistory) localStorage.setItem('PHARMACY_SHIFTS_HISTORY', JSON.stringify(data.shiftsHistory));
         if (data.expiryBatches) localStorage.setItem('PHARMACY_EXPIRY_BATCHES', JSON.stringify(data.expiryBatches));
-
-        if (data.database) {
-          await sqliteService.importAllData(data.database);
-        }
 
         showToast('تم استرجاع النسخة الاحتياطية بنجاح! جارٍ تحديث الصفحة...');
         playCashDrawerSound();
@@ -566,13 +573,16 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
     const info = sqliteRestore.info;
     if (!ipc || !info || sqliteRestore.busy) return;
 
-    const ok = window.confirm(
-      `تأكيد استيراد بيانات eStock من:\n${info.name}\n\n` +
+    const ok = await confirmDialog({
+      title: 'تأكيد استيراد بيانات eStock',
+      message:
+        `تأكيد استيراد بيانات eStock من:\n${info.name}\n\n` +
         `الأصناف: ${Number(info.counts?.medicines || 0).toLocaleString('en-US')}\n` +
         `أصناف بها رصيد: ${Number(info.counts?.productsInStock || 0).toLocaleString('en-US')}\n` +
         `التشغيلات: ${Number(info.counts?.batches || 0).toLocaleString('en-US')}\n\n` +
-        'سيتم دمج البيانات مع الكتالوج الحالي (لن تُحذف بياناتك).'
-    );
+        'سيتم دمج البيانات مع الكتالوج الحالي (لن تُحذف بياناتك).',
+      confirmLabel: 'بدء الاستيراد'
+    });
     if (!ok) return;
 
     setSqliteRestore((prev) => ({ ...prev, busy: true, progress: 0, copied: 0, total: info.size || 0, error: '' }));
@@ -643,12 +653,16 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
     const olderWarning = backupOlderThanLive
       ? `\n\n⚠️ هذه النسخة أقدم من بياناتك الحالية (${Number(currentDataCounts?.invoices || 0).toLocaleString('en-US')} فاتورة و${Number(currentDataCounts?.shifts || 0).toLocaleString('en-US')} وردية حالياً).`
       : '';
-    const ok = window.confirm(
-      `تأكيد استعادة قاعدة البيانات من:\n${info.name}${detail}${salesDetail}\n\n` +
+    const ok = await confirmDialog({
+      title: 'تأكيد استعادة قاعدة البيانات',
+      message:
+        `تأكيد استعادة قاعدة البيانات من:\n${info.name}${detail}${salesDetail}\n\n` +
         'سيتم أخذ نسخة أمان من القاعدة الحالية أولاً، ثم استبدالها بالكامل.\n' +
         'ستُفقد أي بيانات أحدث من النسخة المختارة.' +
-        olderWarning
-    );
+        olderWarning,
+      confirmLabel: 'استعادة النسخة',
+      danger: true
+    });
     if (!ok) return;
 
     setSqliteRestore((prev) => ({ ...prev, busy: true, progress: 0, copied: 0, total: info.size || 0, error: '' }));
@@ -1094,23 +1108,6 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
 
               {/* Toggles */}
               <div className="space-y-3">
-                
-                {/* Cash Drawer Kick */}
-                <div className="bg-[#0B1220] p-4 rounded-xl border border-[#23324D] flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-white">فتح درج النقدية التلقائي (Cash Drawer Kick)</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      إرسال نبضة كهربائية لفتح درج النقود فور الضغط على F1 أو إتمام سداد كاش
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.enableCashDrawerKick}
-                    onChange={(e) => handleFieldChange('enableCashDrawerKick', e.target.checked)}
-                    className="w-5 h-5 rounded text-teal-500 bg-[#111A2B] border-[#23324D] focus:ring-teal-400"
-                  />
-                </div>
-
                 {/* Barcode Beep */}
                 <div className="bg-[#0B1220] p-4 rounded-xl border border-[#23324D] flex items-center justify-between">
                   <div>
@@ -1631,7 +1628,7 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
           )}
 
           {/* TAB 4.c: Audit Logs Trail */}
-          {activeTab === 'audit' && (
+          {activeTab === 'audit' && hasPermission(currentUser, 'canViewAuditLog') && (
             <div className="max-w-4xl space-y-4 font-cairo">
               <div className="flex items-center justify-between">
                 <div>
@@ -1788,11 +1785,42 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
                   </span>
                 </div>
 
+                <div className="bg-[#111A2B] p-4 rounded-xl border border-[#23324D] space-y-3">
+                  <div className="text-xs font-bold text-teal-300">🌐 خدمات الإنترنت الاختيارية (الوضع الافتراضي: أوفلاين 100%)</div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    البرنامج يعمل بالكامل بدون إنترنت افتراضياً. فعّل هذه الخيارات فقط إذا كان لدى الصيدلية إنترنت وتريد المزامنة السحابية أو فحص التحديثات تلقائياً:
+                  </p>
+                  <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#0B1220] border border-[#23324D] cursor-pointer">
+                    <div>
+                      <div className="text-xs font-bold text-white">تفعيل المزامنة السحابية وتقارير الموبايل عن بُعد</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">رفع تقارير الورديات تلقائياً للسحابة لمتابعة الصيدلية من خارجها</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.enableCloudSync === true}
+                      onChange={(e) => handleFieldChange('enableCloudSync', e.target.checked)}
+                      className="w-5 h-5 rounded text-teal-500 bg-[#111A2B] border-[#23324D] focus:ring-teal-400"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#0B1220] border border-[#23324D] cursor-pointer">
+                    <div>
+                      <div className="text-xs font-bold text-white">فحص التحديثات تلقائياً عند التشغيل</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">عند الإيقاف، يمكنك دائماً الفحص يدوياً من الزر بالأسفل متى توفر إنترنت</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.autoCheckUpdates === true}
+                      onChange={(e) => handleFieldChange('autoCheckUpdates', e.target.checked)}
+                      className="w-5 h-5 rounded text-teal-500 bg-[#111A2B] border-[#23324D] focus:ring-teal-400"
+                    />
+                  </label>
+                </div>
+
                 <div className="bg-[#111A2B] p-4 rounded-xl border border-[#23324D] space-y-2">
                   <div className="text-xs font-bold text-slate-300">مستودع التحديثات المعتمد (GitHub Releases):</div>
                   <div className="font-mono text-xs text-teal-400" dir="ltr">workabdallah400-ai/pharmacy-pos-updates</div>
                   <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
-                    البرنامج يفحص GitHub تلقائياً عند التشغيل وكل دقيقة. عند توفر إصدار جديد يظهر هنا، وبالضغط على التحميل يتم تثبيته ثم إغلاق البرنامج وإعادة تشغيله تلقائياً.
+                    عند توفر إنترنت واضغط «فحص آخر تحديث»، يتم التحقق من الإصدار الجديد وتثبيته بأمان بدون التأثير على بيانات الصيدلية.
                   </p>
                 </div>
 

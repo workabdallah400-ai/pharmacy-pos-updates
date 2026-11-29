@@ -1,0 +1,1712 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PharmacyPOS — خريطة التصميم المعماري التفاعلية (System Design)</title>
+  <style>
+    :root {
+      --bg: #070d19;
+      --bg-elev: #0f172a;
+      --bg-card: #131f36;
+      --bg-card-2: #182744;
+      --border: #233554;
+      --border-strong: #334e7b;
+      --text: #eef4ff;
+      --text-dim: #94a3b8;
+      --text-muted: #64748b;
+      --teal: #14b8a6;
+      --teal-soft: rgba(20, 184, 166, 0.14);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --rose: #f43f5e;
+      --rose-soft: rgba(244, 63, 94, 0.15);
+      --purple: #a855f7;
+      --purple-soft: rgba(168, 85, 247, 0.15);
+      --shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+      --radius: 18px;
+      --font-sans: "Cairo", "Segoe UI", Tahoma, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    [data-theme="light"] {
+      --bg: #f4f7fb;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-2: #eef3fa;
+      --border: #d5e0ee;
+      --border-strong: #b4c6de;
+      --text: #0f172a;
+      --text-dim: #475569;
+      --text-muted: #64748b;
+      --shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Top Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, var(--teal), var(--sky));
+      color: #04131c;
+      font-weight: 900;
+      font-size: 18px;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 6px 20px rgba(20, 184, 166, 0.35);
+    }
+    .brand h1 { font-size: 18px; font-weight: 800; letter-spacing: -0.2px; }
+    .brand p { font-size: 12px; color: var(--text-dim); }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .nav-pill {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-dim);
+      padding: 8px 14px;
+      border-radius: 11px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.18s ease;
+    }
+    .nav-pill:hover { border-color: var(--teal); color: var(--text); }
+    .nav-pill.active {
+      background: var(--teal-soft);
+      border-color: var(--teal);
+      color: var(--teal);
+    }
+    .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card-2);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 11px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    /* Main Container */
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 22px 24px 64px;
+    }
+    .section-view { display: none; }
+    .section-view.active { display: block; animation: fadeIn 0.25s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* Scenario Selector Strip */
+    .scenario-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .scenario-btn {
+      text-align: right;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 13px 15px;
+      cursor: pointer;
+      font-family: inherit;
+      color: var(--text);
+      transition: all 0.2s ease;
+      position: relative;
+      overflow: hidden;
+    }
+    .scenario-btn:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+    .scenario-btn.active {
+      border-color: var(--teal);
+      background: linear-gradient(160deg, var(--teal-soft), var(--bg-card));
+      box-shadow: 0 8px 26px rgba(20, 184, 166, 0.18);
+    }
+    .scenario-btn .s-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 4px;
+    }
+    .scenario-btn .s-icon { font-size: 20px; }
+    .scenario-btn .s-badge {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-card-2);
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+    }
+    .scenario-btn.active .s-badge { background: var(--teal); color: #04131c; }
+    .scenario-btn .s-title { font-size: 14px; font-weight: 800; }
+    .scenario-btn .s-sub { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
+
+    /* Simulator Layout */
+    .sim-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      .sim-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .panel-header {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .panel-header h2 { font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+    .panel-body { padding: 18px; }
+
+    /* Playback Controls */
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ctrl-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text);
+      padding: 7px 13px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+    .ctrl-btn:hover { border-color: var(--teal); color: var(--teal); }
+    .ctrl-btn.primary {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: #031317;
+    }
+    .ctrl-btn.primary:hover { filter: brightness(1.08); color: #031317; }
+    .ctrl-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .step-counter {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--teal);
+      padding: 4px 10px;
+      background: var(--teal-soft);
+      border-radius: 999px;
+    }
+
+    /* Architecture SVG Canvas */
+    .arch-wrap {
+      width: 100%;
+      overflow-x: auto;
+      padding: 12px;
+      background: radial-gradient(circle at 50% 0%, rgba(20, 184, 166, 0.08), transparent 65%);
+    }
+    .arch-svg {
+      width: 100%;
+      min-width: 640px;
+      height: auto;
+      display: block;
+    }
+    .node-box {
+      fill: var(--bg-elev);
+      stroke: var(--border-strong);
+      stroke-width: 1.5;
+      rx: 14;
+      transition: all 0.28s ease;
+      cursor: pointer;
+    }
+    .node-box.active {
+      stroke: var(--teal);
+      stroke-width: 3;
+      filter: drop-shadow(0 0 14px rgba(20, 184, 166, 0.5));
+    }
+    .node-box.visited {
+      stroke: var(--emerald);
+      stroke-width: 2;
+    }
+    .node-box.danger {
+      stroke: var(--rose);
+      stroke-width: 2.5;
+    }
+    .node-title { fill: var(--text); font-size: 13px; font-weight: 800; font-family: var(--font-sans); }
+    .node-sub { fill: var(--text-dim); font-size: 10.5px; font-family: var(--font-mono); }
+    .layer-zone {
+      fill: color-mix(in srgb, var(--bg-card-2) 48%, transparent);
+      stroke: var(--border);
+      stroke-dasharray: 5 5;
+      rx: 16;
+    }
+    .layer-label { fill: var(--text-muted); font-size: 11px; font-weight: 800; font-family: var(--font-sans); }
+    .flow-edge {
+      fill: none;
+      stroke: var(--border-strong);
+      stroke-width: 2;
+      opacity: 0.45;
+      transition: all 0.25s ease;
+    }
+    .flow-edge.active {
+      stroke: var(--teal);
+      stroke-width: 3.5;
+      opacity: 1;
+      stroke-dasharray: 8 5;
+      animation: dashFlow 0.7s linear infinite;
+    }
+    @keyframes dashFlow {
+      to { stroke-dashoffset: -26; }
+    }
+
+    /* Step Detail Card */
+    .active-step-card {
+      margin-top: 14px;
+      border-radius: 14px;
+      border: 1px solid var(--teal);
+      background: linear-gradient(135deg, var(--teal-soft), var(--bg-card-2));
+      padding: 16px;
+    }
+    .active-step-card .meta-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .chip {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 9px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .chip.layer { background: var(--sky-soft); color: var(--sky); }
+    .chip.file { background: var(--bg-elev); color: var(--text); font-family: var(--font-mono); border: 1px solid var(--border); direction: ltr; }
+    .chip.guard { background: var(--amber-soft); color: var(--amber); }
+    .chip.ok { background: var(--emerald-soft); color: var(--emerald); }
+    .chip.fail { background: var(--rose-soft); color: var(--rose); }
+
+    .active-step-card h3 { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
+    .active-step-card p { font-size: 13.5px; color: var(--text-dim); margin-bottom: 10px; }
+
+    .io-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    @media (max-width: 640px) { .io-grid { grid-template-columns: 1fr; } }
+    .io-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+    .io-box strong {
+      display: block;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .io-box code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--teal);
+      direction: ltr;
+      display: inline-block;
+    }
+    .branch-box {
+      margin-top: 10px;
+      background: var(--rose-soft);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      border-radius: 11px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+    .branch-box strong { color: var(--rose); }
+
+    /* Vertical Steps Timeline */
+    .steps-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 670px;
+      overflow-y: auto;
+      padding-left: 4px;
+    }
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 11px 13px;
+      border-radius: 13px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .step-item:hover { border-color: var(--border-strong); }
+    .step-item.active {
+      border-color: var(--teal);
+      background: var(--teal-soft);
+      transform: translateX(-3px);
+    }
+    .step-item.done { border-color: rgba(16, 185, 129, 0.45); }
+    .step-num {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      background: var(--bg-card-2);
+      color: var(--text-dim);
+      font-weight: 900;
+      font-size: 12px;
+      font-family: var(--font-mono);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .step-item.active .step-num { background: var(--teal); color: #031317; }
+    .step-item.done .step-num { background: var(--emerald); color: #031317; }
+    .step-item .st-title { font-size: 13px; font-weight: 800; }
+    .step-item .st-layer { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+
+    /* Architecture Overview Cards */
+    .arch-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .layer-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: var(--shadow);
+    }
+    .layer-card h3 { font-size: 15px; font-weight: 800; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+    .layer-card p { font-size: 13px; color: var(--text-dim); margin-bottom: 10px; }
+    .file-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .file-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--bg-card-2);
+      border: 1px solid var(--border);
+      padding: 3px 8px;
+      border-radius: 8px;
+      color: var(--sky);
+      direction: ltr;
+    }
+
+    /* Database ERD Grid */
+    .erd-filter {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .erd-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .table-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      overflow: hidden;
+      transition: all 0.2s ease;
+    }
+    .table-card.highlight {
+      border-color: var(--teal);
+      box-shadow: 0 0 0 2px var(--teal-soft);
+    }
+    .table-head {
+      padding: 11px 14px;
+      background: var(--bg-card-2);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .table-head code { font-family: var(--font-mono); font-size: 13.5px; font-weight: 800; color: var(--teal); direction: ltr; }
+    .table-head span { font-size: 11px; color: var(--text-dim); font-weight: 700; }
+    .table-cols { list-style: none; padding: 10px 14px; font-size: 12px; }
+    .table-cols li {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 0;
+      border-bottom: 1px dashed color-mix(in srgb, var(--border) 65%, transparent);
+    }
+    .table-cols li:last-child { border-bottom: none; }
+    .col-name { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); direction: ltr; }
+    .col-note { font-size: 11px; color: var(--text-dim); }
+    .pk { color: var(--amber); font-weight: 800; margin-left: 4px; }
+    .fk { color: var(--sky); font-weight: 800; margin-left: 4px; }
+    .new-col { color: var(--emerald); font-weight: 800; }
+
+    /* What-If Matrix Table */
+    .matrix-wrap {
+      overflow-x: auto;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+    table.matrix {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    table.matrix th, table.matrix td {
+      padding: 13px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+      vertical-align: top;
+    }
+    table.matrix th {
+      background: var(--bg-card-2);
+      font-weight: 800;
+      font-size: 12.5px;
+      color: var(--teal);
+    }
+    table.matrix tr:hover td { background: color-mix(in srgb, var(--teal-soft) 35%, transparent); }
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--amber);
+      direction: ltr;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">Rx</div>
+      <div>
+        <h1>PharmacyPOS — التصميم المعماري التفاعلي (System Design)</h1>
+        <p>خريطة تفاعلية كاملة: لو دوست على أي زر ← إيه المراحل اللي بيمر بيها الكود في React و SQLite و Electron والسحابة</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="nav-pill active" data-view="simulator">⚡ محاكي العمليات (لو دوست كذا)</button>
+      <button class="nav-pill" data-view="architecture">🏗️ معمارية الطبقات</button>
+      <button class="nav-pill" data-view="erd">🗄️ خريطة الجداول (ERD)</button>
+      <button class="nav-pill" data-view="matrix">🧭 جدول (الفعل ← رد الفعل)</button>
+      <button class="theme-btn" id="themeToggle" title="تبديل الوضع الليلي/النهاري">☀️ وضع نهاري</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== VIEW 1: INTERACTIVE SIMULATOR ==================== -->
+    <section id="view-simulator" class="section-view active">
+      <div class="scenario-bar" id="scenarioBar"></div>
+
+      <div class="sim-grid">
+        <!-- Left/Main: Live Architecture Diagram + Active Step Inspector -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2 id="scenarioTitle">🛒 إتمام عملية البيع (Checkout F1)</h2>
+            <div class="controls">
+              <span class="step-counter" id="stepCounter">1 / 10</span>
+              <button class="ctrl-btn" id="btnPrev">▶ السابق</button>
+              <button class="ctrl-btn primary" id="btnPlay">⏯ تشغيل تلقائي</button>
+              <button class="ctrl-btn" id="btnNext">التالي ◀</button>
+            </div>
+          </div>
+
+          <div class="arch-wrap">
+            <svg class="arch-svg" viewBox="0 0 880 390" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#14b8a6" />
+                </marker>
+                <marker id="arrowDim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+                </marker>
+              </defs>
+
+              <!-- Layer Zones -->
+              <rect class="layer-zone" x="12" y="10" width="856" height="92" />
+              <text class="layer-label" x="854" y="28" text-anchor="end">طبقة الواجهة الأمامية (React Renderer — Vite)</text>
+
+              <rect class="layer-zone" x="12" y="114" width="856" height="118" />
+              <text class="layer-label" x="854" y="132" text-anchor="end">طبقة المنطق وقاعدة البيانات (SQLite WASM + Security/License)</text>
+
+              <rect class="layer-zone" x="12" y="244" width="856" height="134" />
+              <text class="layer-label" x="854" y="262" text-anchor="end">طبقة النظام والهاردوير والتخزين والسحابة (Electron Main + Local Server + Cloudflare Worker)</text>
+
+              <!-- Edges -->
+              <path id="edge-ui-pos" class="flow-edge" d="M 730 66 L 635 66" marker-end="url(#arrowDim)" />
+              <path id="edge-pos-guard" class="flow-edge" d="M 465 66 L 370 66" marker-end="url(#arrowDim)" />
+              <path id="edge-guard-db" class="flow-edge" d="M 285 92 L 285 144" marker-end="url(#arrowDim)" />
+              <path id="edge-pos-db" class="flow-edge" d="M 550 92 L 550 144" marker-end="url(#arrowDim)" />
+              <path id="edge-db-fefo" class="flow-edge" d="M 465 182 L 370 182" marker-end="url(#arrowDim)" />
+              <path id="edge-db-shift" class="flow-edge" d="M 635 182 L 705 182" marker-end="url(#arrowDim)" />
+              <path id="edge-db-disk" class="flow-edge" d="M 550 220 L 550 278" marker-end="url(#arrowDim)" />
+              <path id="edge-pos-hw" class="flow-edge" d="M 780 92 L 780 278" marker-end="url(#arrowDim)" />
+              <path id="edge-disk-backup" class="flow-edge" d="M 465 320 L 370 320" marker-end="url(#arrowDim)" />
+              <path id="edge-db-sync" class="flow-edge" d="M 200 182 L 120 182 L 120 278" marker-end="url(#arrowDim)" />
+              <path id="edge-srv-cloud" class="flow-edge" d="M 190 320 L 220 320" marker-end="url(#arrowDim)" />
+
+              <!-- Row 1: UI Layer -->
+              <g data-node="ui-user">
+                <rect class="node-box" x="730" y="40" width="124" height="52" />
+                <text class="node-title" x="792" y="62" text-anchor="middle">👤 المستخدم / الكاشير</text>
+                <text class="node-sub" x="792" y="80" text-anchor="middle">Click / F1..F8 / Scan</text>
+              </g>
+              <g data-node="ui-view">
+                <rect class="node-box" x="465" y="40" width="170" height="52" />
+                <text class="node-title" x="550" y="62" text-anchor="middle">🖥️ شاشات React</text>
+                <text class="node-sub" x="550" y="80" text-anchor="middle">POSView / Modals / posCart</text>
+              </g>
+              <g data-node="ui-rbac">
+                <rect class="node-box" x="200" y="40" width="170" height="52" />
+                <text class="node-title" x="285" y="62" text-anchor="middle">🔐 الصلاحيات والأمان</text>
+                <text class="node-sub" x="285" y="80" text-anchor="middle">permissions / password / license</text>
+              </g>
+              <g data-node="ui-receipt">
+                <rect class="node-box" x="26" y="40" width="150" height="52" />
+                <text class="node-title" x="101" y="62" text-anchor="middle">🧾 الطباعة والباركود</text>
+                <text class="node-sub" x="101" y="80" text-anchor="middle">Receipt / Code128 / CSV</text>
+              </g>
+
+              <!-- Row 2: DB & Business Logic Layer -->
+              <g data-node="db-shift">
+                <rect class="node-box" x="705" y="146" width="150" height="72" />
+                <text class="node-title" x="780" y="172" text-anchor="middle">💰 الوردية والعهدة</text>
+                <text class="node-sub" x="780" y="191" text-anchor="middle">shifts + expected_cash</text>
+                <text class="node-sub" x="780" y="206" text-anchor="middle">customers + ledger</text>
+              </g>
+              <g data-node="db-service">
+                <rect class="node-box" x="465" y="146" width="170" height="72" />
+                <text class="node-title" x="550" y="172" text-anchor="middle">⚙️ sqliteService.js</text>
+                <text class="node-sub" x="550" y="191" text-anchor="middle">BEGIN TRANSACTION</text>
+                <text class="node-sub" x="550" y="206" text-anchor="middle">sql.js WASM (In-Memory)</text>
+              </g>
+              <g data-node="db-fefo">
+                <rect class="node-box" x="200" y="146" width="170" height="72" />
+                <text class="node-title" x="285" y="172" text-anchor="middle">📦 المخزون و FEFO</text>
+                <text class="node-sub" x="285" y="191" text-anchor="middle">medicines + purchase_items</text>
+                <text class="node-sub" x="285" y="206" text-anchor="middle">remainder_units + expiry</text>
+              </g>
+              <g data-node="db-outbox">
+                <rect class="node-box" x="26" y="146" width="150" height="72" />
+                <text class="node-title" x="101" y="172" text-anchor="middle">📤 طابور المزامنة</text>
+                <text class="node-sub" x="101" y="191" text-anchor="middle">sync_queue + audit_logs</text>
+                <text class="node-sub" x="101" y="206" text-anchor="middle">Outbox Pattern</text>
+              </g>
+
+              <!-- Row 3: Electron / Storage / Cloud -->
+              <g data-node="elec-hw">
+                <rect class="node-box" x="705" y="280" width="150" height="80" />
+                <text class="node-title" x="780" y="308" text-anchor="middle">🖨️ الهاردوير والصوت</text>
+                <text class="node-sub" x="780" y="327" text-anchor="middle">kickDrawer / print:silent</text>
+                <text class="node-sub" x="780" y="343" text-anchor="middle">Shared AudioContext</text>
+              </g>
+              <g data-node="elec-disk">
+                <rect class="node-box" x="465" y="280" width="170" height="80" />
+                <text class="node-title" x="550" y="308" text-anchor="middle">💾 Electron dbStorage</text>
+                <text class="node-sub" x="550" y="327" text-anchor="middle">SQLite Header Check</text>
+                <text class="node-sub" x="550" y="343" text-anchor="middle">Atomic .tmp → Rename</text>
+              </g>
+              <g data-node="elec-backup">
+                <rect class="node-box" x="220" y="280" width="170" height="80" />
+                <text class="node-title" x="305" y="308" text-anchor="middle">🛡️ Backup & eStock</text>
+                <text class="node-sub" x="305" y="327" text-anchor="middle">integrity_check + Rollback</text>
+                <text class="node-sub" x="305" y="343" text-anchor="middle">8MB Cross-Block Reader</text>
+              </g>
+              <g data-node="cloud-worker">
+                <rect class="node-box" x="26" y="280" width="166" height="80" />
+                <text class="node-title" x="109" y="308" text-anchor="middle">☁️ التقارير والـ QR</text>
+                <text class="node-sub" x="109" y="327" text-anchor="middle">LAN Server + CF Worker</text>
+                <text class="node-sub" x="109" y="343" text-anchor="middle">Africa/Cairo + KV Store</text>
+              </g>
+            </svg>
+          </div>
+
+          <!-- Active Step Detailed Inspector -->
+          <div class="panel-body" style="padding-top: 4px;">
+            <div class="active-step-card" id="activeStepCard"></div>
+          </div>
+        </div>
+
+        <!-- Right: Interactive Step-by-Step Timeline -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>📋 خطوات التنفيذ بالتفصيل</h2>
+            <span style="font-size: 11.5px; color: var(--text-dim);">اضغط على أي خطوة للتنقل المباشر</span>
+          </div>
+          <div class="panel-body">
+            <div class="steps-list" id="stepsList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: ARCHITECTURE LAYERS ==================== -->
+    <section id="view-architecture" class="section-view">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>🏗️ كيف يتكون نظام PharmacyPOS من الداخل (5 طبقات مترابطة)</h2>
+          <span class="chip ok">Offline-First Architecture + Cloud QR Sync</span>
+        </div>
+        <div class="panel-body">
+          <p style="font-size: 14px; color: var(--text-dim); margin-bottom: 12px;">
+            التطبيق مصمم ليعمل <strong>100% أوفلاين بدون إنترنت</strong> على جهاز الصيدلية (حتى على Windows 7)، مع قاعدة بيانات SQLite داخلية تعمل في الذاكرة عبر <code>sql.js</code> وتُحفظ ذرياً على القرص عبر Electron، بينما يرفع التقارير والورديات تلقائياً في الخلفية لسيرفر الشبكة المحلية (LAN) و Cloudflare Worker ليفتحها المالك من الموبايل عبر QR Code دائم.
+          </p>
+          <div class="arch-cards">
+            <div class="layer-card">
+              <h3>1️⃣ طبقة الواجهة والتجربة (React 18 + Tailwind)</h3>
+              <p>مسؤولة عن الكاشير السريع، اختصارات الكيبورد (<span class="kbd">F1</span>–<span class="kbd">F8</span>)، قراءة الباركود، شاشات المخزون والمشتريات والورديات، مع تحديثات State غير قابلة للتعديل المباشر (Immutable) وحماية ضد النقر المزدوج.</p>
+              <div class="file-list">
+                <span class="file-tag">src/App.jsx</span>
+                <span class="file-tag">src/components/POSView.jsx</span>
+                <span class="file-tag">src/utils/posCart.js</span>
+                <span class="file-tag">src/utils/code128.js</span>
+                <span class="file-tag">src/utils/csvExport.js</span>
+                <span class="file-tag">src/utils/sound.js</span>
+              </div>
+            </div>
+
+            <div class="layer-card">
+              <h3>2️⃣ طبقة الأمان والترخيص والصلاحيات</h3>
+              <p>حماية ثلاثية: توقيع رقمي <strong>Ed25519</strong> للترخيص مع فحص تلاعب ساعة تصاعدي (<code>Math.max</code>) وقائمة إلغاءات، وتشفير كلمات مرور <strong>PBKDF2-SHA256</strong> بـ 310,000 دورة، وفحص RBAC في الواجهة والخدمة معاً.</p>
+              <div class="file-list">
+                <span class="file-tag">src/utils/licenseToken.js</span>
+                <span class="file-tag">src/utils/licenseManager.js</span>
+                <span class="file-tag">src/utils/password.js</span>
+                <span class="file-tag">src/utils/permissions.js</span>
+                <span class="file-tag">ForcePasswordChangeScreen.jsx</span>
+              </div>
+            </div>
+
+            <div class="layer-card">
+              <h3>3️⃣ طبقة قاعدة البيانات والمنطق المالي</h3>
+              <p>محرك <code>sql.js</code> في الذاكرة يدير المعاملات المالية داخل <code>BEGIN TRANSACTION ... COMMIT</code>: البيع، خصم الدفعات بترتيب <strong>FEFO</strong> (الأقرب صلاحية أولاً) بدقة الوحدات الصغرى <code>remainder_units</code>، المرتجعات، العهدة، والديون.</p>
+              <div class="file-list">
+                <span class="file-tag">src/db/sqliteService.js</span>
+                <span class="file-tag">src/utils/validation.js</span>
+                <span class="file-tag">src/utils/stockLevels.js</span>
+                <span class="file-tag">src/utils/pharmacyUnits.js</span>
+              </div>
+            </div>
+
+            <div class="layer-card">
+              <h3>4️⃣ طبقة Electron والهاردوير والاستعادة</h3>
+              <p>تدير الحفظ الذري على القرص (ملف مؤقت + فحص توقيع SQLite + إعادة تسمية مع Retry ضد أقفال Windows)، والنسخ الاحتياطي التلقائي عند إقفال الوردية، واستعادة <code>.bak/.db</code> بـ Rollback تلقائي، واستيراد نسخ <strong>eStock</strong>.</p>
+              <div class="file-list">
+                <span class="file-tag">electron/main.cjs</span>
+                <span class="file-tag">electron/dbStorage.cjs</span>
+                <span class="file-tag">electron/backupRestore.cjs</span>
+                <span class="file-tag">electron/estockBackup.cjs</span>
+              </div>
+            </div>
+
+            <div class="layer-card">
+              <h3>5️⃣ طبقة التقارير السحابية والـ QR</h3>
+              <p>سيرفر مدمج على الشبكة المحلية (<code>server/index.cjs</code>) + <strong>Cloudflare Worker</strong> مع KV Storage. كلاهما يتشارك نفس محرك التقارير <code>report-core.cjs</code> الموحّد على توقيت القاهرة (<code>Africa/Cairo</code>).</p>
+              <div class="file-list">
+                <span class="file-tag">server/index.cjs</span>
+                <span class="file-tag">server/report-core.cjs</span>
+                <span class="file-tag">worker/src/index.js</span>
+                <span class="file-tag">src/utils/reportServer.js</span>
+              </div>
+            </div>
+
+            <div class="layer-card">
+              <h3>6️⃣ طبقة الاختبارات الآلية والتحقق (15 Suite)</h3>
+              <p>تغطي كامل مسارات الحرجية: سلامة القرص، FEFO للشرائط والدفعات، الدفع المختلط والمرتجع عبر الورديات، SQL Injection، أمان الاستعادة و eStock، الكاشير والباركود، السيرفر والـ Worker تحت <code>TZ=UTC</code>، والترخيص.</p>
+              <div class="file-list">
+                <span class="file-tag">test-db-storage.cjs</span>
+                <span class="file-tag">test-fefo-deduction.mjs</span>
+                <span class="file-tag">test-financial-and-sql-safety.mjs</span>
+                <span class="file-tag">test-backup-and-estock.cjs</span>
+                <span class="file-tag">test-pos-cart-and-modals.mjs</span>
+                <span class="file-tag">test-report-server-and-worker-fixes.mjs</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: DATABASE ERD ==================== -->
+    <section id="view-erd" class="section-view">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>🗄️ خريطة جداول قاعدة البيانات SQLite وعلاقتها بالعمليات</h2>
+          <span style="font-size: 12px; color: var(--text-dim);">اضغط على أي عملية لتمييز الجداول التي تقرأ منها أو تكتب فيها</span>
+        </div>
+        <div class="panel-body">
+          <div class="erd-filter" id="erdFilters"></div>
+          <div class="erd-grid" id="erdGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: ACTION -> REACTION MATRIX ==================== -->
+    <section id="view-matrix" class="section-view">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>🧭 جدول سريع: لو أنا عملت كذا ← البرنامج بيعمل إيه بالظبط؟</h2>
+          <span class="chip layer">مرجع فوري لكل سيناريوهات التشغيل</span>
+        </div>
+        <div class="panel-body" style="padding: 0;">
+          <div class="matrix-wrap">
+            <table class="matrix">
+              <thead>
+                <tr>
+                  <th style="width: 22%;">لو المستخدم عمل كذا</th>
+                  <th style="width: 28%;">أول فحوصات الحماية (Guards)</th>
+                  <th style="width: 30%;">اللي بيتغير في SQLite والنظام</th>
+                  <th style="width: 20%;">النتيجة / لو حصل خطأ</th>
+                </tr>
+              </thead>
+              <tbody id="matrixBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // =========================================================================
+    // DATA: REAL CODE-BACKED SCENARIOS
+    // =========================================================================
+    const SCENARIOS = [
+      {
+        id: 'checkout',
+        icon: '🛒',
+        badge: 'F1',
+        title: 'إتمام البيع (Checkout)',
+        sub: 'من ضغطة F1 لحد طباعة الفاتورة وفتح الدرج',
+        steps: [
+          {
+            title: '1. ضغط زر "إتمام البيع" أو F1 + قفل النقر المزدوج',
+            layer: 'React UI — POSView',
+            file: 'src/components/POSView.jsx :: handleCheckout()',
+            node: 'ui-view',
+            edge: 'edge-ui-pos',
+            desc: 'فوراً عند الضغط يتم فحص قفل submittingRef.current (قبل أي await) لمنع تكرار الفاتورة لو الكاشير ضغط مرتين بسرعة، مع التحقق من وجود وردية مفتوحة وسلة غير فارغة وخصم غير سالب.',
+            inputs: 'cart[], paymentMethod, discount, paidAmount, currentShift',
+            outputs: 'submittingRef = true, isCheckingOut = true (تعطيل أزرار F1)',
+            guard: 'لا يمكن البيع بدون وردية مفتوحة (requireShift)',
+            branch: 'لو مفيش وردية مفتوحة أو السلة فارغة أو الخصم > الإجمالي → يتوقف فوراً ويعرض Toast بدون لمس الدرج أو قاعدة البيانات.'
+          },
+          {
+            title: '2. إعادة فحص الرصيد الحي من SQLite وتجميع الطلب لكل صنف',
+            layer: 'React UI → SQLite',
+            file: 'POSView.jsx → sqliteService.getMedicineById()',
+            node: 'db-service',
+            edge: 'edge-pos-db',
+            desc: 'يقرأ الرصيد الفعلي من SQLite لكل صنف ويجمع كل سطور نفس الدواء (مثلاً علبة + شريط من نفس الصنف) بالوحدة الصغرى (أقراص/وحدات) للتأكد أن مجموع الطلب لا يتجاوز المتاح.',
+            inputs: 'cart items (box / strip / unit)',
+            outputs: 'demandByMedicine Map (neededUnits vs availableUnits)',
+            guard: 'توحيد units_per_strip افتراضياً = 1',
+            branch: 'لو الرصيد 0 أو أقل من المطلوب → يوقف البيع ويعرض رسالة بالرصيد المتاح فقط (try/finally يفك submittingRef تلقائياً).'
+          },
+          {
+            title: '3. التحقق من العميل، الدفع المختلط، وسقف الائتمان',
+            layer: 'React UI — Validation',
+            file: 'src/components/POSView.jsx',
+            node: 'ui-rbac',
+            edge: 'edge-pos-guard',
+            desc: 'للآجل والمختلط: يتأكد من اختيار عميل مسجل وأن (المديونية الحالية + الدين الجديد ≤ credit_limit). وللكاش: يتأكد أن المبلغ المستلم ≥ صافي الفاتورة.',
+            inputs: 'customer, credit_limit, balance, paidAmount',
+            outputs: 'splitPaidCash, splitPaidCredit, paid_card',
+            guard: 'منع تجاوز سقف ائتمان العميل',
+            branch: 'لو تجاوز سقف الائتمان أو المبلغ المستلم ناقص → يتوقف فوراً؛ الدرج لا يفتح!'
+          },
+          {
+            title: '4. التحقق الخلفي في الخدمة (صلاحية الخصم والسعر والصلاحية)',
+            layer: 'Service Security Layer',
+            file: 'src/db/sqliteService.js :: saveInvoice()',
+            node: 'ui-rbac',
+            edge: 'edge-guard-db',
+            desc: 'حتى لو حاول أحد تجاوز الواجهة: يتحقق sqliteService من صلاحية canDiscount عند وجود خصم، و canEditPrice عند تغيير السعر، ويمنع بيع أي دواء منتهي الصلاحية، ويحسب التكلفة الحقيقية عبر _buildFEFOState.',
+            inputs: 'invoiceData, actor permissions, purchase_items batches',
+            outputs: 'computedTotalCost, computedTotalProfit, saleLineMeta',
+            guard: 'RBAC + Expiry Block + Frozen Batch Cost',
+            branch: 'لو الدواء منتهي الصلاحية أو الكاشير لا يملك canDiscount → يرمي Error ويفشل الحفظ قبل فتح Transaction.'
+          },
+          {
+            title: '5. فتح معاملة ذرية (BEGIN TRANSACTION) وتسجيل الفاتورة وبنودها',
+            layer: 'SQLite WASM Transaction',
+            file: 'src/db/sqliteService.js :: saveInvoice()',
+            node: 'db-service',
+            edge: 'edge-pos-db',
+            desc: 'يفتح Transaction واحدة تضمن "الكل أو لا شيء". يُدخل رأس الفاتورة في جدول invoices وتفاصيل الأصناف مع رقم التشغيلة وتاريخ الصلاحية الأقرب في invoice_items.',
+            inputs: 'invoiceId, shiftId, items[], paid_cash, paid_credit, paid_card',
+            outputs: 'INSERT INTO invoices + INSERT INTO invoice_items',
+            guard: 'Atomicity (ROLLBACK تلقائي عند أي خطأ)',
+            branch: 'أي خطأ في أي خطوة قادمة يعمل ROLLBACK كامل — لا تسجَّل فاتورة بدون خصم مخزون أبداً.'
+          },
+          {
+            title: '6. خصم المخزون متعدد الوحدات + خصم دفعات FEFO بدقة remainder_units',
+            layer: 'Inventory & FEFO Engine',
+            file: 'sqliteService.js :: _deductBatchesFEFO()',
+            node: 'db-fefo',
+            edge: 'edge-db-fefo',
+            desc: 'يحسب الوحدات المتبقية (boxes / strips / units) ويحدث جدول medicines. ثم يمر على دفعات purchase_items مرتبة من الأقرب انتهاءً: يخصم منها بدقة ويخزن كسور العلبة في remainder_units، ولما تخلص الدفعة ينقل medicines.expiry تلقائياً للدفعة التالية.',
+            inputs: 'medicineId, neededUnits, perBoxUnits',
+            outputs: 'UPDATE medicines + UPDATE purchase_items (quantity, bonus=0, remainder_units)',
+            guard: 'دقة خصم الشرائط والوحدات بدون رصيد وهمي',
+            branch: 'لو المخزون غير كافٍ داخل المعاملة → يرمي Error ويعمل ROLLBACK.'
+          },
+          {
+            title: '7. تحديث الوردية (شاملاً paidCard للمختلط) وحساب العميل الآجل',
+            layer: 'Financial & Drawer Engine',
+            file: 'sqliteService.js :: shifts + _applyCreditCharge()',
+            node: 'db-shift',
+            edge: 'edge-db-shift',
+            desc: 'يضيف المبلغ حسب طريقة الدفع (كاش → cash_sales، فيزا → visa_sales، إنستاباي → instapay_sales، آجل → credit_sales، ومختلط → cash_sales + visa_sales(paidCard) + credit_sales)، ويعيد حساب expected_cash، ويسجل مديونية العميل في customer_ledger ثم COMMIT.',
+            inputs: 'paymentMethod, paidCash, paidCard, paidCredit',
+            outputs: 'UPDATE shifts (expected_cash) + customer_ledger + COMMIT',
+            guard: 'كاش فقط يرفع expected_cash في الدرج',
+            branch: 'فقط بعد COMMIT تنجح المعاملة نهائياً في قاعدة البيانات.'
+          },
+          {
+            title: '8. الحفظ الذري على القرص الصلب عبر Electron dbStorage',
+            layer: 'Electron Main Persistence',
+            file: 'electron/dbStorage.cjs :: writeDatabaseBufferAsync()',
+            node: 'elec-disk',
+            edge: 'edge-db-disk',
+            desc: 'بعد COMMIT يستدعي saveToDisk() فتصدر sql.js قاعدة البيانات لـ Electron IPC (db:write). يتحقق dbStorage من توقيع SQLite وحجم الصفحة، يكتب لملف .tmp ثم rename مع Retry ضد أقفال Windows.',
+            inputs: 'Uint8Array SQLite Buffer',
+            outputs: 'pharmacy_pos.db محدث بأمان على القرص',
+            guard: 'SQLite Magic Header Validation + Atomic Rename',
+            branch: 'لو الـ Buffer تالف أو الاستعادة جارية (restoreInProgress) → يرفض الكتابة ولا يمس الملف الحي.'
+          },
+          {
+            title: '9. فتح درج الكاشير + صوت النجاح + طباعة الفاتورة وتفريغ السلة',
+            layer: 'Hardware & Receipt UI',
+            file: 'POSView.jsx + ReceiptModal.jsx + sound.js',
+            node: 'elec-hw',
+            edge: 'edge-pos-hw',
+            desc: 'فقط بعد نجاح saveInvoice: يشغّل صوت الدرج (عبر Shared AudioContext بدون تسريب)، ويرسل hardware:kickDrawer (لو الدفع كاش/مختلط والإعداد مفعّل)، ويفتح ReceiptModal بوقت الفاتورة الفعلي، ثم يفرغ السلة ويفك القفل في finally.',
+            inputs: 'savedInvoice, PHARMACY_SETTINGS',
+            outputs: 'فتح الدرج + طباعة الإيصال + تفريغ PHARMACY_ACTIVE_CART',
+            guard: 'الدرج لا يفتح أبداً عند فشل أو رفض البيع',
+            branch: 'لو الدفع فيزا أو آجل فقط → لا يتم إرسال إشارة فتح الدرج المادي.'
+          },
+          {
+            title: '10. إدراج العملية في طابور المزامنة السحابية (Outbox)',
+            layer: 'LAN Server & Cloudflare Worker',
+            file: 'sqliteService._enqueueSync() → server / worker',
+            node: 'cloud-worker',
+            edge: 'edge-db-sync',
+            desc: 'يُسجل حدث بيع في جدول sync_queue ليرسله العامل الخلفي تلقائياً إلى السيرفر المحلي (LAN) وإلى Cloudflare Worker لتحديث تقرير الوردية واليوم المباشر على موبايل المالك.',
+            inputs: 'sync_queue entry (entity=invoice, action=CREATE)',
+            outputs: 'POST /api/pharmacy/sync → تقرير الـ QR محدث',
+            guard: 'Offline-first: لو النت مقطوع يفضل في الطابور ويرسل فور العودة',
+            branch: 'لا يعطّل الكاشير إطلاقاً سواء الإنترنت شغال أو مقطوع.'
+          }
+        ]
+      },
+      {
+        id: 'refund',
+        icon: '🔄',
+        badge: 'REFUND',
+        title: 'مرتجع فاتورة بيع',
+        sub: 'من اختيار الأصناف حتى رد المخزون وتعديل الدرج',
+        steps: [
+          {
+            title: '1. التحقق من صلاحية المرتجع (canRefund) وقفل النقر المزدوج',
+            layer: 'React UI — ReturnInvoiceModal / ReportsView',
+            file: 'POSView.jsx + ReturnInvoiceModal.jsx',
+            node: 'ui-rbac',
+            edge: 'edge-pos-guard',
+            desc: 'زر "مرتجع فواتير" لا يظهر إلا لمن يملك صلاحية canRefund. عند الضغط على تأكيد المرتجع يتم قفل submittingRef فوراً قبل نافذة ConfirmDialog ويظل مقفلاً طوال مهلة الـ Toast (1.2 ثانية) لمنع المرتجع المكرر.',
+            inputs: 'currentUser, selectedInvoice, itemsToSubmit',
+            outputs: 'submittingRef = true + confirmDialog()',
+            guard: 'canRefund Permission + Double-Submit Lock',
+            branch: 'لو المستخدم كاشير عادي بدون canRefund → الزر مخفي، وحتى في sqliteService.refundInvoice مرفوض.'
+          },
+          {
+            title: '2. جلب المرتجعات السابقة للفاتورة المحددة (بدون سقف 300)',
+            layer: 'SQLite Query',
+            file: 'ReturnInvoiceModal.jsx → getInvoiceRefunds(inv.id)',
+            node: 'db-service',
+            edge: 'edge-pos-db',
+            desc: 'بدلاً من جلب آخر 300 مرتجع فقط، يتم استعلام sale_refunds للفاتورة المحددة بالضبط لحساب الكميات المتبقية القابلة للإرجاع بدقة مهما كان عمر الفاتورة.',
+            inputs: 'invoice_id',
+            outputs: '_maxReturnable لكل بند + remainingEligibleAmount',
+            guard: 'selectSeqRef يمنع تداخل استجابات النقر السريع',
+            branch: 'لو الفاتورة مسترجعة بالكامل مسبقاً → يرفض المرتجع.'
+          },
+          {
+            title: '3. إلزام الوردية المفتوحة الحالية + منع تكرار نفس الصنف',
+            layer: 'Service Validation',
+            file: 'src/db/sqliteService.js :: refundInvoice()',
+            node: 'db-service',
+            edge: 'edge-guard-db',
+            desc: 'يتجاهل أي shift_id قديم/مغلق ويُلزم تسجيل المرتجع على الوردية المفتوحة الآن فقط (لحماية تقارير Z المغلقة). ويتتبع الكمية التراكمية داخل نفس الطلب لمنع إرسال نفس الصنف مرتين لإرجاع المخزون ضعفين.',
+            inputs: 'currentShift.id, refundData.items',
+            outputs: 'validatedItemsToRefund[]',
+            guard: 'Parameterized SQL + Duplicate-Line Block',
+            branch: 'لو مفيش وردية مفتوحة أو الكمية تتجاوز المتبقي → يرمي Error ولا يعدل شيئاً.'
+          },
+          {
+            title: '4. رد الكميات للمخزون + خصم دقيق من الدرج (حتى عبر الورديات)',
+            layer: 'Inventory & Drawer Transaction',
+            file: 'src/db/sqliteService.js :: refundInvoice()',
+            node: 'db-shift',
+            edge: 'edge-db-shift',
+            desc: 'داخل Transaction: يسجل المرتجع في sale_refunds، يعيد الوحدات إلى medicines بتحويل تلقائي لعلب/شرائط/وحدات، ويخصم المبلغ من cash_sales بدون قصّه عند 0 حتى تنزل expected_cash بدقة لو المرتجع لفاتورة من وردية سابقة!',
+            inputs: 'refundAmount, paymentMethod',
+            outputs: 'INSERT sale_refunds + UPDATE medicines + UPDATE shifts + UPDATE invoices(REFUNDED)',
+            guard: 'لا يوجد عجز وهمي عند مرتجع وردية سابقة',
+            branch: 'للآجل يخصم من مديونية العميل في customer_ledger، ويسجل سطر REFUND في audit_logs.'
+          },
+          {
+            title: '5. حفظ القرص وتحديث التقارير والسحابة',
+            layer: 'Persistence & Sync',
+            file: 'dbStorage.cjs + sync_queue',
+            node: 'elec-disk',
+            edge: 'edge-db-disk',
+            desc: 'يحفظ قاعدة البيانات ذرياً على القرص ويدرج عملية sale_refund في sync_queue لتظهر في تقارير الموبايل.',
+            inputs: 'refundId, shiftId',
+            outputs: 'pharmacy_pos.db + sync_queue',
+            guard: 'Atomic Write',
+            branch: 'في حالة الخطأ يعرض سبب الرفض في النافذة ويفك قفل الزر.'
+          }
+        ]
+      },
+      {
+        id: 'purchase',
+        icon: '📦',
+        badge: 'BUY',
+        title: 'توريد مشتريات ودفعات',
+        sub: 'إضافة فاتورة مورد وإنشاء دفعات FEFO وتحديث الديون',
+        steps: [
+          {
+            title: '1. إدخال الفاتورة الورقية والتأكد من الصلاحية والمورد',
+            layer: 'React UI — NewPurchaseModal',
+            file: 'src/components/NewPurchaseModal.jsx',
+            node: 'ui-view',
+            edge: 'edge-ui-pos',
+            desc: 'يتحقق من رقم الفاتورة الورقية (بدون عربي)، تاريخ الفاتورة (ليس مستقبلياً)، صلاحية كل صنف (ليست منتهية)، ووجود اسم مورد، مع قفل isSubmitting + submittingRef ضد النقر المزدوج.',
+            inputs: 'supplierInvoiceNo, invoiceDate, items[], supplier',
+            outputs: 'isSubmitting = true + ensureSupplier()',
+            guard: 'منع مضاعفة فاتورة الشراء عند النقر مرتين',
+            branch: 'لو أي صنف منتهي الصلاحية أو بدون باركود لصنف جديد → يوقف الاعتماد فوراً.'
+          },
+          {
+            title: '2. إنشاء الأصناف الجديدة أولاً بمعرفات فريدة وربط الدفعة',
+            layer: 'SQLite Transaction',
+            file: 'src/db/sqliteService.js :: savePurchase()',
+            node: 'db-fefo',
+            edge: 'edge-db-fefo',
+            desc: 'داخل Transaction: أي صنف جديد يُنشأ أولاً في جدول medicines بمعرف فريد (Date.now() + ++newMedSeq) لمنع تصادم PK، ثم يُسجل في purchase_items مرتبطاً بـ medicine_id مع تجميد تكلفة العلبة unit_net_cost (بعد الخصم والبونص).',
+            inputs: 'items[], quantity, bonus, discount_pct, expiry',
+            outputs: 'INSERT purchases + INSERT purchase_items + INSERT/UPDATE medicines',
+            guard: 'Parameterized SQL + Frozen unit_net_cost',
+            branch: 'عند أي خطأ ينفذ ROLLBACK كامل للمخزون والمورد.'
+          },
+          {
+            title: '3. مزامنة أقرب تاريخ صلاحية وتحديث رصيد المورد الآجل',
+            layer: 'Inventory & Supplier Ledger',
+            file: 'sqliteService :: _syncMedicineNearestExpiry()',
+            node: 'db-shift',
+            edge: 'edge-db-shift',
+            desc: 'يحدّث medicines.expiry لأقرب تشغيلة نشطة، وإذا كانت الفاتورة "آجل" يزيد رصيد المورد في suppliers.balance باستعلام محمي بـ ? parameters ثم COMMIT وحفظ ذري.',
+            inputs: 'payment_method === "آجل", net_total, supplierId',
+            outputs: 'UPDATE suppliers SET balance = balance + ? + COMMIT',
+            guard: 'دقة رصيد المورد + مزامنة الصلاحية',
+            branch: 'لو الفاتورة نقدي → لا يُضاف دين على المورد.'
+          }
+        ]
+      },
+      {
+        id: 'shift',
+        icon: '🔒',
+        badge: 'Z-REP',
+        title: 'إقفال الوردية و QR',
+        sub: 'جرد الدرج، Z-Report، نسخة أمان، ورفع التقرير للموبايل',
+        steps: [
+          {
+            title: '1. حساب جرد الدرج والتحقق من صلاحية canCloseShift',
+            layer: 'React UI — ShiftsView / CloseShiftModal',
+            file: 'src/components/ShiftsView.jsx + CloseShiftModal.jsx',
+            node: 'ui-view',
+            edge: 'edge-ui-pos',
+            desc: 'يدخل الكاشير النقدية الفعلية بالدرج، ويجلب البرنامج تدقيق الوردية الكامل getShiftFullAudit() (المبيعات، المصروفات، المرتجعات، النواقص) مع احترام expected_cash حتى لو كانت 0.',
+            inputs: 'actualCashInput, shiftId',
+            outputs: 'CloseShiftModal Z-Report Preview',
+            guard: 'canCloseShift Permission',
+            branch: 'المستخدم بدون canCloseShift لا يمكنه فتح شاشة الورديات أو إغلاقها.'
+          },
+          {
+            title: '2. إقفال الوردية من أرقام SQLite المعتمدة فقط (منع التلاعب)',
+            layer: 'SQLite Transaction',
+            file: 'src/db/sqliteService.js :: closeShift()',
+            node: 'db-shift',
+            edge: 'edge-db-shift',
+            desc: 'يقرأ صف الوردية المعتمد من SQLite مباشرة (يتجاهل أي أرقام مبيعات مرسلة من الواجهة)، يحسب expected و discrepancy، ويغلق هذه الوردية فقط (WHERE id = ? AND status = "OPEN") داخل Transaction.',
+            inputs: 'dbShift row, actualCashCounted',
+            outputs: 'UPDATE shifts SET status="CLOSED", closed_at, discrepancy',
+            guard: 'Parameterized SQL + No Caller Spoofing',
+            branch: 'لو الوردية مغلقة مسبقاً أو غير موجودة → يرمي Error ولا يعدل ورديات أخرى.'
+          },
+          {
+            title: '3. حفظ فوري للقرص + نسخة احتياطية أوتوماتيكية (db:backup)',
+            layer: 'Electron Main Backup',
+            file: 'sqliteService.flushToDisk() → main.cjs (db:backup)',
+            node: 'elec-disk',
+            edge: 'edge-db-disk',
+            desc: 'ينتظر flushToDisk() حتى تصل الوردية المغلقة للقرص بالكامل، ثم ينشئ نسخة احتياطية مؤرخة داخل مجلد backups (ويحتفظ بآخر 60 نسخة تلقائياً).',
+            inputs: 'pharmacy_pos.db',
+            outputs: 'backups/pharmacy_backup_<date>_shift_<id>.db',
+            guard: 'انتظار dbWriteChain قبل النسخ',
+            branch: 'لو فشل النسخ الاحتياطي لا يلغي إقفال الوردية ويسجل تحذيراً.'
+          },
+          {
+            title: '4. رفع التقرير والـ Snapshot للسيرفر المحلي و Cloudflare Worker',
+            layer: 'Cloud Sync & Cairo Timezone Reports',
+            file: 'server/index.cjs + worker/src/index.js + report-core.cjs',
+            node: 'cloud-worker',
+            edge: 'edge-db-sync',
+            desc: 'يرسل التقرير واللقطة الكاملة (UTF-8 آمن للغة العربية عبر Buffer.concat). محرك report-core.cjs يجمع اليومي والشهري بتوقيت القاهرة Africa/Cairo بدون تصفير الورديات المفتوحة وبدون مضاعفة الورديات الليلية.',
+            inputs: 'POST /api/pharmacy/snapshot + /api/pharmacy/sync',
+            outputs: 'رابط QR دائم جاهز للفتح من الموبايل في أي وقت',
+            guard: 'claimCloudIdentity لا يغيّر reportToken عند الفشل',
+            branch: 'لو الإنترنت مقطوع → التقرير يعمل على الواي فاي المحلي فوراً ويرتفع للسحابة عند عودة النت.'
+          }
+        ]
+      },
+      {
+        id: 'backup',
+        icon: '🛡️',
+        badge: 'BAK',
+        title: 'النسخ الاحتياطي واستعادة .bak / eStock',
+        sub: 'فحص السلامة، قفل الكتابة، والـ Rollback التلقائي',
+        steps: [
+          {
+            title: '1. اختيار ملف (.db / .bak / eStock) وفحصه في Electron Main',
+            layer: 'Electron Main — Inspector',
+            file: 'electron/backupRestore.cjs + estockBackup.cjs',
+            node: 'elec-backup',
+            edge: 'edge-disk-backup',
+            desc: 'يفحص توقيع الملف: إن كان SQLite يجري فحص البنية + PRAGMA integrity_check + وجود جداول البرنامج؛ وإن كان نسخة eStock يقرأ صفحات SQL Server (8192 بايت) بسلاسة حتى عبر حدود بلوكات الـ 8 MB.',
+            inputs: 'sourcePath (.bak / .db)',
+            outputs: 'info { counts, summary, warnings, blocking[] }',
+            guard: 'أي تلف في B-tree يُسجّل في blocking (يمنع الاستعادة!)',
+            branch: 'لو الملف تالف أو ليس قاعدة صيدليتي → يرفض الاستعادة تماماً قبل لمس القاعدة الحية.'
+          },
+          {
+            title: '2. تأكيد غير مجمّد للواجهة (confirmDialog) وقفل الكتابة الفوري',
+            layer: 'SettingsView → Electron IPC',
+            file: 'SettingsView.jsx + electron/main.cjs (backup:restore-sqlite)',
+            node: 'elec-disk',
+            edge: 'edge-db-disk',
+            desc: 'يعرض نافذة confirmDialog (بدون window.confirm المجمّد). بمجرد الموافقة يضبط main.cjs المتغير restoreInProgress = true أولاً ثم ينتظر dbWriteChain لإغلاق أي نافذة سباق.',
+            inputs: 'backup:restore-sqlite IPC',
+            outputs: 'restoreInProgress = true (رفض أي db:write متزامن)',
+            guard: 'Zero Race Window',
+            branch: 'لو تراجع المستخدم → لا يتم لمس أي ملف.'
+          },
+          {
+            title: '3. نسخة أمان + تبديل ذري + فحص بعد الاستعادة + Rollback تلقائي',
+            layer: 'Atomic Swap & Safety Net',
+            file: 'electron/backupRestore.cjs :: restoreSqlite()',
+            node: 'elec-backup',
+            edge: 'edge-disk-backup',
+            desc: 'يأخذ safetyBackup للقاعدة الحالية، ينسخ الملف الجديد لملف مؤقت، ينقل القاعدة القديمة إلى oldPath (دون حذفها!)، يستبدلها، ثم يفحص الحجم والبنية — وإذا فشل الفحص يعيد oldPath تلقائياً. وبعد النجاح فقط يحذف oldPath والـ sidecars (-wal/-shm).',
+            inputs: 'sourcePath → tempPath → targetPath',
+            outputs: 'قاعدة مستعادة سليمة + safetyBackup محفوظ',
+            guard: 'getDatabasePath يحفظ القاعدة المستعادة حتى لو حجمها < 1 MB!',
+            branch: 'عند إعادة التشغيل يقرأ db:read الملف الجديد ويعيد فتح الكتابة (restoreInProgress = false).'
+          }
+        ]
+      },
+      {
+        id: 'auth',
+        icon: '🔐',
+        badge: 'AUTH',
+        title: 'الإقلاع والترخيص والدخول والصلاحيات',
+        sub: 'سلسلة البوابات الأمنية قبل دخول الكاشير للنظام',
+        steps: [
+          {
+            title: '1. بوابة الترخيص Ed25519 وفحص تلاعب الساعة التصاعدي',
+            layer: 'License Engine',
+            file: 'src/utils/licenseManager.js + licenseToken.js',
+            node: 'ui-rbac',
+            edge: 'edge-ui-pos',
+            desc: 'يتحقق من توقيع التوكن (LIC2.) بالمفتاح العام Ed25519 المدمج، ويتحقق من صلاحية iat و exp، ويقارن ساعة النظام بأعلى وقت مسجّل Math.max(lastMs, nowMs) لمنع تخطي الساعة بخطوات 14 دقيقة، ويفحص قائمة الإلغاءات (REVOKED يفوز دائماً).',
+            inputs: 'LIC2 token, machineId, revocations, system clock',
+            outputs: 'LIFETIME / TIMED / UNLICENSED / REVOKED / CLOCK_TAMPER',
+            guard: 'Ed25519 Offline Crypto + Monotonic Clock',
+            branch: 'لو غير مفعّل أو ملغي → يُحبس في شاشة ActivationScreen.'
+          },
+          {
+            title: '2. الإعداد الأولي أو تسجيل الدخول بـ PBKDF2-SHA256',
+            layer: 'Authentication',
+            file: 'LoginScreen.jsx + src/utils/password.js',
+            node: 'db-service',
+            edge: 'edge-guard-db',
+            desc: 'لو أول تشغيل (0 مستخدمين) يفتح FirstRunSetupScreen لإنشاء المالك (is_owner=1). غير ذلك يتحقق من كلمة المرور بـ PBKDF2-SHA256 (بحدود تكرار آمنة 10k..2M) ويرفض كلمات المرور الضعيفة/المحظورة واسم المستخدم.',
+            inputs: 'username, password',
+            outputs: 'currentUser object (role, is_owner, permissions, must_change_password)',
+            guard: 'FORBIDDEN_PASSWORDS + PBKDF2 DoS Protection',
+            branch: '5 محاولات خاطئة تقفل الحساب مؤقتاً (locked_until).'
+          },
+          {
+            title: '3. حاجز تغيير كلمة المرور الإجباري (ForcePasswordChangeScreen)',
+            layer: 'Mandatory Security Gate',
+            file: 'src/App.jsx + ForcePasswordChangeScreen.jsx',
+            node: 'ui-rbac',
+            edge: 'edge-pos-guard',
+            desc: 'لو المستخدم عليه must_change_password = 1 (حساب افتراضي أو أُعيد تعيينه من المدير)، يمنع App.jsx الدخول لسطح العمل ويفتح شاشة تغيير كلمة المرور إجبارياً.',
+            inputs: 'currentUser.must_change_password',
+            outputs: 'changeUserPassword() → must_change_password = 0',
+            guard: 'لا يمكن تخطيها للوصول للكاشير',
+            branch: 'بعد التغيير بنجاح يُحدّث المستخدم ويدخل فوراً لمساحة العمل.'
+          },
+          {
+            title: '4. فرض الصلاحيات (RBAC) على التبويبات والأفعال وإدارة المستخدمين',
+            layer: 'UI & Service RBAC',
+            file: 'src/App.jsx + Sidebar.jsx + permissions.js',
+            node: 'ui-view',
+            edge: 'edge-pos-guard',
+            desc: 'يحمي App.jsx كل التبويبات (حتى ضد #tab=reports)، وPOSView يحمي زر المرتجعات بـ canRefund، وSettingsView يحمي Audit Log بـ canViewAuditLog. وفي canManageUser: فقط is_owner === 1 هو المالك، ويُمنع تعطيل أو خفض آخر مدير نشط.',
+            inputs: 'currentUser, activeTab, action',
+            outputs: 'عرض الشاشات المصرّح بها فقط + رفض أي تصعيد صلاحيات',
+            guard: 'Defense-in-Depth (UI + sqliteService)',
+            branch: 'أي محاولة لفتح رابط محظور أو تعديل المالك تُرفض فوراً.'
+          }
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // DATA: DATABASE ERD TABLES
+    // =========================================================================
+    const ERD_TABLES = [
+      {
+        name: 'medicines',
+        label: 'دليل الأدوية والمخزون',
+        flows: ['checkout', 'refund', 'purchase', 'backup'],
+        cols: [
+          { n: 'id', t: 'INTEGER', k: 'PK', d: 'معرف الصنف' },
+          { n: 'barcode', t: 'TEXT UNIQUE', d: 'الباركود (Code 128)' },
+          { n: 'trade_name / _ar', t: 'TEXT', d: 'الاسم التجاري' },
+          { n: 'price_box / strip / unit', t: 'REAL', d: 'أسعار البيع للـ 3 مستويات' },
+          { n: 'strips_per_box / units_per_strip', t: 'INT', d: 'أبعاد العبوة (افتراضي 1)' },
+          { n: 'stock_boxes / strips / units', t: 'INT', d: 'الرصيد الحي متعدد الوحدات' },
+          { n: 'expiry', t: 'TEXT', d: 'أقرب صلاحية نشطة (متزامنة مع FEFO)' }
+        ]
+      },
+      {
+        name: 'invoices',
+        label: 'فواتير المبيعات',
+        flows: ['checkout', 'refund', 'shift'],
+        cols: [
+          { n: 'id', t: 'TEXT', k: 'PK', d: 'رقم الفاتورة الفريد' },
+          { n: 'shift_id', t: 'TEXT', k: 'FK', d: 'الوردية المفتوحة وقت البيع' },
+          { n: 'payment_method', t: 'TEXT', d: 'كاش / فيزا / إنستاباي / آجل / مختلط' },
+          { n: 'paid_cash / paid_card / paid_credit', t: 'REAL', d: 'تفصيل الدفع المختلط' },
+          { n: 'total_retail / total_cost / total_profit', t: 'REAL', d: 'الإجمالي والتكلفة الحقيقية والربح' },
+          { n: 'status', t: 'TEXT', d: 'COMPLETED / REFUNDED' }
+        ]
+      },
+      {
+        name: 'invoice_items',
+        label: 'بنود فواتير البيع',
+        flows: ['checkout', 'refund'],
+        cols: [
+          { n: 'id', t: 'INTEGER', k: 'PK', d: 'معرف البند' },
+          { n: 'invoice_id', t: 'TEXT', k: 'FK', d: 'مرتبط بـ invoices.id' },
+          { n: 'medicine_id', t: 'INTEGER', k: 'FK', d: 'مرتبط بـ medicines.id' },
+          { n: 'unit_type / quantity', t: 'TEXT / INT', d: 'box / strip / unit' },
+          { n: 'unit_price / unit_cost / profit', t: 'REAL', d: 'سعر البيع وتكلفة دفعة FEFO' },
+          { n: 'batch_no / expiry', t: 'TEXT', d: 'التشغيلة المصروف منها' }
+        ]
+      },
+      {
+        name: 'purchases & purchase_items',
+        label: 'فواتير المشتريات ودفعات FEFO',
+        flows: ['checkout', 'purchase', 'backup'],
+        cols: [
+          { n: 'purchase_id', t: 'TEXT', k: 'FK', d: 'مرتبط بـ purchases.id' },
+          { n: 'medicine_id', t: 'INTEGER', k: 'FK', d: 'مرتبط بـ medicines.id' },
+          { n: 'quantity / bonus', t: 'INTEGER', d: 'العلب الصحيحة المتبقية بالدفعة' },
+          { n: 'remainder_units', t: 'INTEGER', d: '🆕 كسور العلبة (شرائط/أقراص) لـ FEFO', isNew: true },
+          { n: 'unit_net_cost', t: 'REAL', d: 'التكلفة الصافية المجمدة وقت الشراء' },
+          { n: 'batch_no / expiry', t: 'TEXT', d: 'رقم التشغيلة وتاريخ الصلاحية' }
+        ]
+      },
+      {
+        name: 'shifts',
+        label: 'الورديات وعهدة الدرج',
+        flows: ['checkout', 'refund', 'shift'],
+        cols: [
+          { n: 'id', t: 'TEXT', k: 'PK', d: 'معرف الوردية' },
+          { n: 'opening_cash', t: 'REAL', d: 'عهدة بداية الوردية' },
+          { n: 'cash / visa / instapay / credit_sales', t: 'REAL', d: 'إجماليات طرق الدفع (شاملة paidCard)' },
+          { n: 'debt_collections / petty_expenses', t: 'REAL', d: 'تحصيلات الديون والنثريات' },
+          { n: 'expected_cash / actual_cash / discrepancy', t: 'REAL', d: 'المتوقع والفعلي والعجز/الزيادة' },
+          { n: 'status', t: 'TEXT', d: 'OPEN / CLOSED' }
+        ]
+      },
+      {
+        name: 'sale_refunds',
+        label: 'مرتجعات المبيعات',
+        flows: ['refund', 'shift'],
+        cols: [
+          { n: 'id', t: 'TEXT', k: 'PK', d: 'رقم إيصال المرتجع' },
+          { n: 'invoice_id', t: 'TEXT', k: 'FK', d: 'الفاتورة الأصلية' },
+          { n: 'shift_id / original_shift_id', t: 'TEXT', k: 'FK', d: 'الوردية الحالية (المفتوحة) vs الأصلية' },
+          { n: 'refund_amount', t: 'REAL', d: 'المبلغ المسترد' },
+          { n: 'items_json', t: 'TEXT', d: 'الأصناف والكميات المسترجعة بدقة' }
+        ]
+      },
+      {
+        name: 'customers & customer_ledger',
+        label: 'العملاء وكشف الحساب الآجل',
+        flows: ['checkout', 'refund'],
+        cols: [
+          { n: 'id', t: 'INTEGER', k: 'PK', d: 'معرف العميل' },
+          { n: 'balance / credit_limit', t: 'REAL', d: 'المديونية الحالية وسقف الائتمان' },
+          { n: 'tx_type (DEBIT/CREDIT/PAYMENT)', t: 'TEXT', d: 'حركات كشف الحساب في customer_ledger' }
+        ]
+      },
+      {
+        name: 'suppliers & supplier_returns',
+        label: 'الموردين ومرتجعات الصلاحية',
+        flows: ['purchase', 'shift'],
+        cols: [
+          { n: 'id', t: 'INTEGER', k: 'PK', d: 'معرف المورد' },
+          { n: 'balance', t: 'REAL', d: 'مديونية الصيدلية للمورد' },
+          { n: 'kind (SUPPLIER_RETURN / DISPOSAL)', t: 'TEXT', d: 'مقسم لكل مورد على حدة في ExpiryView' }
+        ]
+      },
+      {
+        name: 'app_users & audit_logs',
+        label: 'المستخدمين وسجل الرقابة',
+        flows: ['auth', 'checkout', 'refund'],
+        cols: [
+          { n: 'id / username', t: 'INT / TEXT', k: 'PK', d: 'بيانات الحساب' },
+          { n: 'password_hash', t: 'TEXT', d: 'PBKDF2-SHA256 (310k iters + salt)' },
+          { n: 'role / is_owner / permissions', t: 'TEXT / INT', d: 'is_owner===1 للمالك فقط' },
+          { n: 'must_change_password', t: 'INTEGER', d: 'يفعّل حاجز ForcePasswordChangeScreen' }
+        ]
+      },
+      {
+        name: 'sync_queue & system_license',
+        label: 'المزامنة والترخيص والإلغاءات',
+        flows: ['checkout', 'shift', 'auth'],
+        cols: [
+          { n: 'entity_type / entity_id / payload_json', t: 'TEXT', d: 'أحداث Outbox للـ LAN و Worker' },
+          { n: 'synced / cloud_synced', t: 'INTEGER', d: 'حالة الرفع المحلي والسحابي منفصلين' },
+          { n: 'license_key / license_status', t: 'TEXT', d: 'توكن Ed25519 (LIC2.)' }
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // DATA: ACTION -> REACTION MATRIX
+    // =========================================================================
+    const MATRIX_ROWS = [
+      {
+        action: 'ضغط F1 أو "إتمام البيع"',
+        guards: 'قفل submittingRef فوري + وردية مفتوحة + مخزون حي + صلاحية الدواء + سقف ائتمان + canDiscount',
+        changes: 'Transaction: إدراج فاتورة وبنود + خصم medicines + خصم FEFO بـ remainder_units + تحديث shifts (شامل paidCard) + حفظ ذري للقرص',
+        result: 'فتح الدرج (كاش/مختلط فقط) + صوت + إيصال + sync_queue. عند أي خطأ: ROLLBACK ولا يُفتح الدرج.'
+      },
+      {
+        action: 'بيع شريط واحد من دواء به دفعات',
+        guards: 'توحيد units_per_strip = 1 افتراضياً + تعديل Immutable للسلة',
+        changes: 'خصم وحدات الشريط من medicines ومن أقدم دفعة في purchase_items مع تخزين الباقي في remainder_units (وليس bonus=1!)',
+        result: 'الدفعة تتناقص بدقة حتى تصل 0 وتختفي من شاشة الصلاحيات وتُحدّث medicines.expiry للدفعة التالية.'
+      },
+      {
+        action: 'مرتجع فاتورة من وردية سابقة',
+        guards: 'صلاحية canRefund + قفل submittingRef طوال الـ Toast + getInvoiceRefunds(inv.id) + منع تكرار الصنف',
+        changes: 'الوردية المغلقة لا تُمس! الوردية المفتوحة الحالية تنقص cash_sales (حتى بالسالب) فتنخفض expected_cash بدقة + رد المخزون',
+        result: 'جرد الدرج يطلع مضبوط 100% بدون عجز وهمي، وإيصال مرتجع مسجل في audit_logs.'
+      },
+      {
+        action: 'تحويل تشغيلات منتهية لمرتجع موردين',
+        guards: 'قفل isMutatingRef + confirmDialog + تجميع التشغيلات حسب كل مورد (bySupplier)',
+        changes: 'حذف التشغيلات من SQLite أولاً (وعند الفشل يتوقف بـ return!) ثم خصم كل مورد قيمة تشغيلاته فقط',
+        result: 'كل مورد يُخصم من حسابه ما يخصه فقط، ولا تضيع أموال موردين آخرين.'
+      },
+      {
+        action: 'تحصيل دفعة دين من عميل',
+        guards: 'تصفير حالة PaymentReceiptModal عند كل فتح + قفل isSubmitting + انتظار await onCollectPayment',
+        changes: 'تخفيض balance العميل + إضافة PAYMENT في customer_ledger + زيادة debt_collections و expected_cash بالوردية',
+        result: 'عرض الإيصال الحراري وتشغيل صوت الدرج فقط بعد نجاح الحفظ، وتعمل لعدد لا نهائي من العملاء المتتاليين.'
+      },
+      {
+        action: 'طباعة استيكر باركود لصنف',
+        guards: 'فحص وجود نص باركود صالح + حماية price_box + قواعد @media print',
+        changes: 'توليد باركود Code 128B قياسي (ISO/IEC 15417) بـ Start B و Checksum 103 و Stop كـ SVG حقيقي',
+        result: 'ملصق أبيض نظيف بدون خلفية التطبيق وقابل للقراءة بأي قارئ باركود.'
+      },
+      {
+        action: 'فتح دليل البدائل (F6) لصنف بدون مادة فعالة',
+        guards: 'التحقق أن genericToMatch غير فارغ قبل .includes()',
+        changes: 'لا يعدل قاعدة البيانات؛ يفلتر بالبدائل العلمية فقط أو بالتصنيف الصريح عند غياب المادة الفعالة',
+        result: 'منع عرض كل أدوية الصيدلية بالخطأ كبدائل علاجية.'
+      },
+      {
+        action: 'تصدير تقرير المبيعات إلى CSV',
+        guards: 'تهريب "" + تحييد معادلات Excel (=,+,-,@) + استخدام Blob URL بدل encodeURI',
+        changes: 'بناء ملف UTF-8 مع BOM عبر csvExport.js',
+        result: 'ملف إكسل عربي كامل بجميع الفواتير (بدون انقطاع عند علامة #).'
+      },
+      {
+        action: 'استعادة نسخة احتياطية .bak أو .db',
+        guards: 'فحص التوقيع + PRAGMA integrity_check (الملف التالف يوضع في blocking) + restoreInProgress=true قبل انتظار الكتابة',
+        changes: 'safetyBackup + تبديل ذري مع الاحتفاظ بـ oldPath حتى نجاح الفحص النهائي + Rollback تلقائي عند أي خطأ',
+        result: 'حتى لو حجم النسخة < 1 MB يحافظ عليها dbStorage.cjs ولا يستبدلها بالنسخة الافتراضية.'
+      },
+      {
+        action: 'فتح تقرير الـ QR من الموبايل (بعد منتصف الليل)',
+        guards: 'التوكن الثابت + إخفاء قائمة الصيدليات من /health + توقيت Africa/Cairo',
+        changes: 'report-core.cjs يحسب الورديات المفتوحة من فواتيرها الحية ولا يكرر الورديات الليلية عبر يومين',
+        result: 'أرقام مطابقة 100% بين جهاز الصيدلية في مصر وبين Cloudflare Worker في السحابة.'
+      }
+    ];
+
+    // =========================================================================
+    // STATE & RENDERING
+    // =========================================================================
+    let activeScenarioId = 'checkout';
+    let currentStepIdx = 0;
+    let playTimer = null;
+    let activeErdFlow = 'all';
+
+    function getScenario() {
+      return SCENARIOS.find((s) => s.id === activeScenarioId) || SCENARIOS[0];
+    }
+
+    function stopPlay() {
+      if (playTimer) {
+        clearInterval(playTimer);
+        playTimer = null;
+      }
+      document.getElementById('btnPlay').textContent = '⏯ تشغيل تلقائي';
+    }
+
+    function renderScenarioBar() {
+      const bar = document.getElementById('scenarioBar');
+      bar.innerHTML = SCENARIOS.map((s) => `
+        <button class="scenario-btn ${s.id === activeScenarioId ? 'active' : ''}" data-sid="${s.id}">
+          <div class="s-head">
+            <span class="s-icon">${s.icon}</span>
+            <span class="s-badge">${s.badge}</span>
+          </div>
+          <div class="s-title">${s.title}</div>
+          <div class="s-sub">${s.sub}</div>
+        </button>
+      `).join('');
+
+      bar.querySelectorAll('.scenario-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          stopPlay();
+          activeScenarioId = btn.dataset.sid;
+          currentStepIdx = 0;
+          renderAllSimulator();
+        });
+      });
+    }
+
+    function renderAllSimulator() {
+      const sc = getScenario();
+      const step = sc.steps[currentStepIdx] || sc.steps[0];
+
+      // Update header & buttons
+      document.getElementById('scenarioTitle').textContent = `${sc.icon} ${sc.title}`;
+      document.getElementById('stepCounter').textContent = `${currentStepIdx + 1} / ${sc.steps.length}`;
+      document.getElementById('btnPrev').disabled = currentStepIdx === 0;
+      document.getElementById('btnNext').disabled = currentStepIdx === sc.steps.length - 1;
+
+      renderScenarioBar();
+
+      // Highlight SVG nodes & edges
+      const visitedNodes = new Set(sc.steps.slice(0, currentStepIdx).map((st) => st.node));
+      document.querySelectorAll('.arch-svg [data-node]').forEach((g) => {
+        const id = g.getAttribute('data-node');
+        const box = g.querySelector('.node-box');
+        box.classList.remove('active', 'visited');
+        if (id === step.node) box.classList.add('active');
+        else if (visitedNodes.has(id)) box.classList.add('visited');
+      });
+
+      document.querySelectorAll('.flow-edge').forEach((edge) => {
+        edge.classList.remove('active');
+        edge.setAttribute('marker-end', 'url(#arrowDim)');
+      });
+      if (step.edge) {
+        const activeEdge = document.getElementById(step.edge);
+        if (activeEdge) {
+          activeEdge.classList.add('active');
+          activeEdge.setAttribute('marker-end', 'url(#arrow)');
+        }
+      }
+
+      // Render active step inspector card
+      document.getElementById('activeStepCard').innerHTML = `
+        <div class="meta-row">
+          <span class="chip layer">${step.layer}</span>
+          <span class="chip file">${step.file}</span>
+          <span class="chip guard">🛡️ ${step.guard}</span>
+        </div>
+        <h3>${step.title}</h3>
+        <p>${step.desc}</p>
+        <div class="io-grid">
+          <div class="io-box">
+            <strong>المدخلات (Input)</strong>
+            <code>${step.inputs}</code>
+          </div>
+          <div class="io-box">
+            <strong>المخرجات / التغيير (Effect)</strong>
+            <code>${step.outputs}</code>
+          </div>
+        </div>
+        <div class="branch-box">
+          <strong>⚠️ مسار الرفض / الحماية (What if it fails?):</strong> ${step.branch}
+        </div>
+      `;
+
+      // Render steps list
+      const list = document.getElementById('stepsList');
+      list.innerHTML = sc.steps.map((st, idx) => `
+        <div class="step-item ${idx === currentStepIdx ? 'active' : idx < currentStepIdx ? 'done' : ''}" data-idx="${idx}">
+          <div class="step-num">${idx < currentStepIdx ? '✓' : idx + 1}</div>
+          <div>
+            <div class="st-title">${st.title}</div>
+            <div class="st-layer">${st.layer} • <span style="font-family:var(--font-mono);font-size:10.5px;">${st.file}</span></div>
+          </div>
+        </div>
+      `).join('');
+
+      list.querySelectorAll('.step-item').forEach((el) => {
+        el.addEventListener('click', () => {
+          stopPlay();
+          currentStepIdx = Number(el.dataset.idx);
+          renderAllSimulator();
+        });
+      });
+
+      const activeItem = list.querySelector('.step-item.active');
+      if (activeItem) activeItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
+    // Click SVG node -> jump to first step touching that node in current scenario
+    document.querySelectorAll('.arch-svg [data-node]').forEach((g) => {
+      g.addEventListener('click', () => {
+        const nodeId = g.getAttribute('data-node');
+        const sc = getScenario();
+        const foundIdx = sc.steps.findIndex((st) => st.node === nodeId);
+        if (foundIdx !== -1) {
+          stopPlay();
+          currentStepIdx = foundIdx;
+          renderAllSimulator();
+        }
+      });
+    });
+
+    // Playback Controls
+    document.getElementById('btnPrev').addEventListener('click', () => {
+      stopPlay();
+      if (currentStepIdx > 0) {
+        currentStepIdx--;
+        renderAllSimulator();
+      }
+    });
+    document.getElementById('btnNext').addEventListener('click', () => {
+      stopPlay();
+      const sc = getScenario();
+      if (currentStepIdx < sc.steps.length - 1) {
+        currentStepIdx++;
+        renderAllSimulator();
+      }
+    });
+    document.getElementById('btnPlay').addEventListener('click', () => {
+      if (playTimer) {
+        stopPlay();
+        return;
+      }
+      const sc = getScenario();
+      if (currentStepIdx >= sc.steps.length - 1) currentStepIdx = 0;
+      renderAllSimulator();
+      document.getElementById('btnPlay').textContent = '⏸ إيقاف مؤقت';
+      playTimer = setInterval(() => {
+        const s = getScenario();
+        if (currentStepIdx < s.steps.length - 1) {
+          currentStepIdx++;
+          renderAllSimulator();
+        } else {
+          stopPlay();
+        }
+      }, 2400);
+    });
+
+    // ERD Rendering
+    const ERD_FILTER_DEFS = [
+      { id: 'all', label: 'كل الجداول (10)' },
+      { id: 'checkout', label: '🛒 جداول البيع و FEFO' },
+      { id: 'refund', label: '🔄 جداول المرتجعات' },
+      { id: 'purchase', label: '📦 جداول المشتريات' },
+      { id: 'shift', label: '🔒 جداول الورديات والتقارير' },
+      { id: 'auth', label: '🔐 جداول المستخدمين والترخيص' }
+    ];
+
+    function renderERD() {
+      const fWrap = document.getElementById('erdFilters');
+      fWrap.innerHTML = ERD_FILTER_DEFS.map((f) => `
+        <button class="nav-pill ${f.id === activeErdFlow ? 'active' : ''}" data-ef="${f.id}">${f.label}</button>
+      `).join('');
+      fWrap.querySelectorAll('button').forEach((b) => {
+        b.addEventListener('click', () => {
+          activeErdFlow = b.dataset.ef;
+          renderERD();
+        });
+      });
+
+      const grid = document.getElementById('erdGrid');
+      grid.innerHTML = ERD_TABLES.map((t) => {
+        const hit = activeErdFlow !== 'all' && t.flows.includes(activeErdFlow);
+        const dim = activeErdFlow !== 'all' && !hit;
+        return `
+          <div class="table-card ${hit ? 'highlight' : ''}" style="${dim ? 'opacity:0.35' : ''}">
+            <div class="table-head">
+              <code>${t.name}</code>
+              <span>${t.label}</span>
+            </div>
+            <ul class="table-cols">
+              ${t.cols.map((c) => `
+                <li>
+                  <span class="col-name">
+                    ${c.k === 'PK' ? '<span class="pk">PK</span>' : c.k === 'FK' ? '<span class="fk">FK</span>' : ''}
+                    ${c.n}
+                  </span>
+                  <span class="col-note ${c.isNew ? 'new-col' : ''}">${c.d}</span>
+                </li>
+              `).join('')}
+            </ul>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // Matrix Rendering
+    function renderMatrix() {
+      document.getElementById('matrixBody').innerHTML = MATRIX_ROWS.map((r) => `
+        <tr>
+          <td><strong>${r.action}</strong></td>
+          <td>${r.guards}</td>
+          <td>${r.changes}</td>
+          <td>${r.result}</td>
+        </tr>
+      `).join('');
+    }
+
+    // Top View Switcher
+    document.querySelectorAll('.nav-pill[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopPlay();
+        document.querySelectorAll('.nav-pill[data-view]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.querySelectorAll('.section-view').forEach((sec) => sec.classList.remove('active'));
+        document.getElementById(`view-${btn.dataset.view}`).classList.add('active');
+      });
+    });
+
+    // Theme Switcher
+    const themeBtn = document.getElementById('themeToggle');
+    themeBtn.addEventListener('click', () => {
+      const root = document.documentElement;
+      const isDark = root.getAttribute('data-theme') === 'dark';
+      root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      themeBtn.textContent = isDark ? '🌙 وضع ليلي' : '☀️ وضع نهاري';
+    });
+
+    // Keyboard navigation in simulator
+    window.addEventListener('keydown', (e) => {
+      if (!document.getElementById('view-simulator').classList.contains('active')) return;
+      if (e.key === 'ArrowLeft') document.getElementById('btnNext').click();
+      if (e.key === 'ArrowRight') document.getElementById('btnPrev').click();
+    });
+
+    // Init
+    renderAllSimulator();
+    renderERD();
+    renderMatrix();
+  </script>
+</body>
+</html>

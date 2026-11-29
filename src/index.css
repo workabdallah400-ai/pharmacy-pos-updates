@@ -30,72 +30,323 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* ======================================================== */
+/* SEMANTIC THEME TOKENS (Dark Default + Clinical Light)     */
+/* ======================================================== */
+:root {
+  --surface-bg: #0B1220;
+  --surface-card: #111A2B;
+  --surface-elev: #17233A;
+  --surface-hover: #202E4C;
+  --surface-border: #23324D;
+  --surface-border-strong: #33476B;
+  --ink-primary: #F8FAFC;
+  --ink-secondary: #CBD5E1;
+  --ink-muted: #94A3B8;
+  --accent-teal: #14B8A6;
+  --scrollbar-track: #0B1220;
+  --scrollbar-thumb: #23324D;
+}
+
+html.theme-light {
+  --surface-bg: #EEF2F6;
+  --surface-card: #FFFFFF;
+  --surface-elev: #F8FAFC;
+  --surface-hover: #E2E8F0;
+  --surface-border: #CBD5E1;
+  --surface-border-strong: #94A3B8;
+  --ink-primary: #0F172A;
+  --ink-secondary: #334155;
+  --ink-muted: #475569;
+  --accent-teal: #0F766E;
+  --scrollbar-track: #E2E8F0;
+  --scrollbar-thumb: #94A3B8;
+}
+
 @layer base {
   body {
-    background-color: #0B1220;
-    color: #E2E8F0;
+    background-color: var(--surface-bg);
+    color: var(--ink-primary);
     font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
-    transition: filter 0.25s ease;
   }
 }
 
-/* ======================================================== */
-/* ZOOM                                                      */
-/* ======================================================== */
-/* Intentionally no CSS `zoom` / root font-size scaling here.
-   The UI uses ONE mechanism: Electron's native webFrame zoom
-   (see src/utils/useThemeAndFontSize.js). Applying both was
-   multiplying the zoom (0.78x–1.39x instead of 0.9x–1.2x). */
-
-/* Ensure no text distortion, word collisions or container overflow */
 * {
   box-sizing: border-box;
 }
 
 body, html {
   overflow-x: hidden;
-  text-rendering: optimizeLegibility;
+  text-rendering: optimizeSpeed;
   -webkit-font-smoothing: antialiased;
 }
 
 /* ======================================================== */
-/* THEME MODE (الوضع الفاتح والداكن)                       */
+/* LOW-SPEC PC / 4GB RAM GPU OPTIMIZATION                    */
 /* ======================================================== */
-html.theme-light {
-  filter: invert(0.92) hue-rotate(180deg) brightness(1.05) contrast(0.98);
+/* Backdrop blur forces expensive full-screen GPU compositing on older
+   integrated graphics (Win7 / 4GB RAM). Replace with crisp fast scrims. */
+.backdrop-blur-sm,
+.backdrop-blur,
+.backdrop-blur-md,
+.backdrop-blur-lg,
+.backdrop-blur-xl {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
-/* Exempt images, barcodes, user avatars and camera feeds from invert */
-html.theme-light img,
-html.theme-light video,
-html.theme-light canvas,
-html.theme-light svg.keep-color,
-html.theme-light .no-invert,
-html.theme-light [data-receipt-paper],
-html.theme-light .receipt-paper {
-  filter: invert(1) hue-rotate(180deg) !important;
+/* ======================================================== */
+/* TRUE CLINICAL LIGHT MODE (Real semantic color palette)    */
+/* ======================================================== */
+html.theme-light,
+html.theme-light body {
+  background-color: var(--surface-bg) !important;
+  color: var(--ink-primary) !important;
 }
 
-/* Custom Scrollbars */
+/* 1. Canvas & Page Backgrounds */
+html.theme-light .bg-\[\#0B1220\],
+html.theme-light .bg-\[\#080E1A\],
+html.theme-light .bg-\[\#09101D\],
+html.theme-light [class*="bg-[#0B1220]"] {
+  background-color: var(--surface-bg) !important;
+}
+
+/* 2. Primary Cards, Sidebars, Headers & Modals */
+html.theme-light .bg-\[\#111A2B\],
+html.theme-light .bg-\[\#0F172A\],
+html.theme-light [class*="bg-[#111A2B]"],
+html.theme-light [class*="bg-[#0F172A]"] {
+  background-color: var(--surface-card) !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+/* 3. Elevated Controls, Table Headers, Secondary Panels */
+html.theme-light .bg-\[\#17233A\],
+html.theme-light .bg-\[\#141E30\],
+html.theme-light .bg-\[\#18243C\],
+html.theme-light .bg-\[\#1E293B\],
+html.theme-light [class*="bg-[#17233A]"],
+html.theme-light [class*="bg-[#141E30]"] {
+  background-color: var(--surface-elev) !important;
+}
+
+html.theme-light .bg-\[\#202E4C\],
+html.theme-light .bg-\[\#23324D\],
+html.theme-light .bg-slate-700,
+html.theme-light .bg-slate-800 {
+  background-color: #E2E8F0 !important;
+}
+
+/* Hover States in Light Mode */
+html.theme-light .hover\:bg-\[\#17233A\]:hover,
+html.theme-light .hover\:bg-\[\#141E30\]:hover,
+html.theme-light .hover\:bg-\[\#1D2C48\]:hover,
+html.theme-light .hover\:bg-\[\#202E4C\]:hover,
+html.theme-light .hover\:bg-\[\#23324D\]:hover {
+  background-color: #E2E8F0 !important;
+}
+
+/* 4. Borders & Dividers */
+html.theme-light .border-\[\#23324D\],
+html.theme-light .border-\[\#1E293B\],
+html.theme-light [class*="border-[#23324D]"] {
+  border-color: var(--surface-border) !important;
+}
+
+html.theme-light .border-\[\#33476B\],
+html.theme-light [class*="border-[#33476B]"] {
+  border-color: var(--surface-border-strong) !important;
+}
+
+html.theme-light .divide-\[\#23324D\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: #E2E8F0 !important;
+}
+
+/* 5. High-Contrast Typography on Light Surfaces */
+html.theme-light .text-white {
+  color: var(--ink-primary) !important;
+}
+
+html.theme-light .text-slate-100,
+html.theme-light .text-slate-200 {
+  color: #1E293B !important;
+}
+
+html.theme-light .text-slate-300 {
+  color: #334155 !important;
+}
+
+html.theme-light .text-slate-400 {
+  color: #475569 !important;
+}
+
+html.theme-light .text-slate-500 {
+  color: #64748B !important;
+}
+
+/* Hover text contrast */
+html.theme-light .hover\:text-white:hover {
+  color: #0F172A !important;
+}
+
+/* 6. Clinical Accent Colors (deep, legible hues on white/slate backgrounds) */
+html.theme-light .text-teal-300,
+html.theme-light .text-teal-400 {
+  color: #0F766E !important;
+}
+
+html.theme-light .text-emerald-300,
+html.theme-light .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html.theme-light .text-amber-300,
+html.theme-light .text-amber-400 {
+  color: #B45309 !important;
+}
+
+html.theme-light .text-rose-300,
+html.theme-light .text-rose-400,
+html.theme-light .text-red-300,
+html.theme-light .text-red-400 {
+  color: #BE123C !important;
+}
+
+html.theme-light .text-sky-300,
+html.theme-light .text-sky-400,
+html.theme-light .text-cyan-300,
+html.theme-light .text-cyan-400 {
+  color: #0369A1 !important;
+}
+
+html.theme-light .text-purple-300,
+html.theme-light .text-purple-400,
+html.theme-light .text-indigo-300,
+html.theme-light .text-indigo-400 {
+  color: #6D28D9 !important;
+}
+
+html.theme-light .text-blue-300,
+html.theme-light .text-blue-400 {
+  color: #1D4ED8 !important;
+}
+
+/* Soft Tinted Badges in Light Mode */
+html.theme-light [class*="bg-teal-500/"] {
+  background-color: rgba(13, 148, 136, 0.12) !important;
+}
+html.theme-light [class*="bg-emerald-500/"] {
+  background-color: rgba(5, 150, 105, 0.12) !important;
+}
+html.theme-light [class*="bg-rose-500/"],
+html.theme-light [class*="bg-red-500/"] {
+  background-color: rgba(225, 29, 72, 0.10) !important;
+}
+html.theme-light [class*="bg-amber-500/"] {
+  background-color: rgba(217, 119, 6, 0.12) !important;
+}
+html.theme-light [class*="bg-purple-500/"],
+html.theme-light [class*="bg-indigo-500/"],
+html.theme-light [class*="bg-blue-500/"] {
+  background-color: rgba(59, 130, 246, 0.10) !important;
+}
+
+/* 7. Preserve Crisp Pure White Text on Solid/Gradient Action Buttons & Banners */
+html.theme-light :is(
+  .bg-teal-600,
+  .bg-emerald-600,
+  .bg-rose-600,
+  .bg-red-600,
+  .bg-blue-600,
+  .bg-indigo-600,
+  .bg-purple-600,
+  .bg-amber-600,
+  [class*="bg-gradient-to-"]
+).text-white,
+html.theme-light :is(
+  .bg-teal-600,
+  .bg-emerald-600,
+  .bg-rose-600,
+  .bg-red-600,
+  .bg-blue-600,
+  .bg-indigo-600,
+  .bg-purple-600,
+  .bg-amber-600,
+  [class*="bg-gradient-to-"]
+).text-white .text-white,
+html.theme-light :is(
+  .bg-teal-600,
+  .bg-emerald-600,
+  .bg-rose-600,
+  .bg-red-600,
+  .bg-blue-600,
+  .bg-indigo-600,
+  .bg-purple-600,
+  .bg-amber-600,
+  [class*="bg-gradient-to-"]
+) .text-white {
+  color: #FFFFFF !important;
+}
+
+/* Dark-on-bright buttons (e.g. bright teal checkout CTA with text-slate-950) */
+html.theme-light .text-slate-950 {
+  color: #042F2E !important;
+}
+
+/* 8. Form Inputs, Selects & Textareas in Light Mode */
+html.theme-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html.theme-light select,
+html.theme-light textarea {
+  background-color: #FFFFFF !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+
+html.theme-light input::placeholder,
+html.theme-light textarea::placeholder {
+  color: #64748B !important;
+}
+
+html.theme-light select option {
+  background-color: #FFFFFF;
+  color: #0F172A;
+}
+
+/* Modal Backdrop in Light Mode (soft neutral scrim instead of pitch black) */
+html.theme-light .bg-black\/75,
+html.theme-light .bg-black\/80,
+html.theme-light .bg-black\/70 {
+  background-color: rgba(15, 23, 42, 0.48) !important;
+}
+
+/* Soften dark-card shadows in Light Mode */
+html.theme-light .shadow-card-dark,
+html.theme-light .shadow-2xl,
+html.theme-light .shadow-xl {
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -4px rgba(15, 23, 42, 0.08) !important;
+}
+
+/* ======================================================== */
+/* SCROLLBARS & FOCUS ACCESSIBILITY                          */
+/* ======================================================== */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0B1220;
+  background: var(--scrollbar-track);
 }
 ::-webkit-scrollbar-thumb {
-  background: #23324D;
+  background: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #14B8A6;
+  background: var(--accent-teal);
 }
 
-/* Keyboard focus must stay visible even where components use
-   Tailwind's focus:outline-none. */
 :where(button, a, input, select, textarea, [role="button"], [tabindex]):focus-visible {
-  outline: 2px solid #2DD4BF !important;
+  outline: 2px solid var(--accent-teal) !important;
   outline-offset: 2px;
 }
 
@@ -104,7 +355,7 @@ html.theme-light .receipt-paper {
   color: #04211F;
 }
 
-/* Respect the OS "reduce motion" setting. */
+/* Respect OS "reduce motion" setting */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -113,5 +364,35 @@ html.theme-light .receipt-paper {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Clean print isolation for thermal receipts, barcode stickers, and A4 reports. */
+@media print {
+  html,
+  html.theme-light,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  aside,
+  header,
+  footer,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  [data-print-area="true"] {
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 auto !important;
   }
 }

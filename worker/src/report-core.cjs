@@ -33,16 +33,24 @@ function safeId(value) {
   return String(value || 'default').replace(/[^a-zA-Z0-9_\-\u0600-\u06FF]/g, '_').slice(0, 120);
 }
 
+const CAIRO_TIMEZONE = 'Africa/Cairo';
+const cairoDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: CAIRO_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+});
+
 function emptySnapshot() {
-  return { shifts: [], invoices: [], purchases: [], expenses: [], returns: [], refunds: [], capturedAt: null };
+  return { shifts: [], invoices: [], purchases: [], expenses: [], returns: [], refunds: [], outOfStock: [], capturedAt: null };
 }
 
-// A human readable timestamp for the "last sync" line.
+// A human readable timestamp for the "last sync" line (always Cairo time).
 function fmtSyncTime(value) {
   if (!value) return 'لم تُرفع بيانات بعد';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+  return d.toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short', timeZone: CAIRO_TIMEZONE });
 }
 
 // The friendly "not uploaded yet" state. The page refreshes itself, so as
@@ -275,13 +283,15 @@ function allShiftIds(store) {
 
 function dateKey(value) {
   if (!value) return '';
+  const raw = String(value).trim();
+  // Pure YYYY-MM-DD dates need no timezone conversion
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) {
-    const m = String(value).match(/(\d{4})-(\d{2})-(\d{2})/);
+    const m = raw.match(/(\d{4})-(\d{2})-(\d{2})/);
     return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
   }
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return cairoDateFormatter.format(d);
 }
 
 function monthKey(value) {
@@ -467,38 +477,46 @@ function aggregateRange(rows, predicate) {
   let salesTotal = 0;
   let invoiceCount = 0;
 
-  if (shifts.length > 0) {
-    // The shift row is the authoritative source for the drawer figures.
-    for (const s of shifts) {
-      payments['كاش'] += s.cash_sales;
-      payments['فيزا'] += s.visa_sales;
-      payments['إنستاباي'] += s.instapay_sales;
-      payments['آجل'] += s.credit_sales;
-      salesTotal += s.total_sales;
-    }
-    // Invoices issued without an open shift (returns / disposals / one-off
-    // invoices) belong to no shift total — add them so the day stays exact.
-    for (const inv of invoices) {
-      if (inv.shift_id) continue;
-      const amount = inv.total_retail;
-      salesTotal += amount;
-      const method = String(inv.payment_method || 'كاش');
-      payments[method] = (payments[method] || 0) + amount;
-    }
-  } else {
-    for (const inv of invoices) {
-      const amount = inv.total_retail;
-      salesTotal += amount;
-      invoiceCount += 1;
-      const method = String(inv.payment_method || 'كاش');
-      payments[method] = (payments[method] || 0) + amount;
-    }
-    // If no shifts, deduct standalone refunds
-    const refundsTotal = refunds.reduce((s, r) => s + Number(r.amount || 0), 0);
-    salesTotal = Math.max(0, salesTotal - refundsTotal);
-    payments['كاش'] = Math.max(0, payments['كاش'] - refundsTotal);
+  // Authoritative shifts are CLOSED shifts (or OPEN shifts that already carry live totals).
+  // Track ALL closed shift IDs across the whole store so overnight shifts that closed on
+  // Day 2 are never double-counted on Day 1 via their pre-midnight invoices.
+  const allAuthoritativeShiftIds = new Set(
+    (rows.shifts || [])
+      .filter((s) => s.status === 'CLOSED' || s.total_sales > 0)
+      .map((s) => String(s.id))
+  );
+  const authoritativeShifts = shifts.filter((s) => s.status === 'CLOSED' || s.total_sales > 0);
+
+  for (const s of authoritativeShifts) {
+    payments['كاش'] += s.cash_sales;
+    payments['فيزا'] += s.visa_sales;
+    payments['إنستاباي'] += s.instapay_sales;
+    payments['آجل'] += s.credit_sales;
+    salesTotal += s.total_sales;
   }
-  if (shifts.length > 0) invoiceCount = invoices.length;
+
+  // Sum invoices that are NOT already covered by any authoritative (closed / populated) shift:
+  // this includes open shifts with total_sales = 0 AND shift-less invoices, while skipping
+  // invoices belonging to an overnight closed shift counted on its closing day.
+  let uncountedRefundsTotal = 0;
+  for (const inv of invoices) {
+    const sid = inv.shift_id ? String(inv.shift_id) : '';
+    if (sid && allAuthoritativeShiftIds.has(sid)) continue;
+    const amount = inv.total_retail;
+    salesTotal += amount;
+    const method = String(inv.payment_method || 'كاش');
+    payments[method] = (payments[method] || 0) + amount;
+  }
+  for (const r of refunds) {
+    const sid = r.shift_id ? String(r.shift_id) : '';
+    if (sid && allAuthoritativeShiftIds.has(sid)) continue;
+    uncountedRefundsTotal += Number(r.amount || 0);
+  }
+  if (uncountedRefundsTotal > 0) {
+    salesTotal = Math.max(0, salesTotal - uncountedRefundsTotal);
+    payments['كاش'] = Math.max(0, payments['كاش'] - uncountedRefundsTotal);
+  }
+  invoiceCount = invoices.length;
 
   const itemsMap = new Map();
   for (const inv of invoices) {
@@ -548,10 +566,35 @@ function aggregateRange(rows, predicate) {
   };
 }
 
+function buildShiftBusinessDayMap(shifts = []) {
+  const map = new Map();
+  for (const s of (shifts || [])) {
+    if (!s || !s.id) continue;
+    // Business day is ALWAYS the day the shift OPENED (never closed_at),
+    // so an overnight night shift (e.g. Nov 29 17:00 -> Nov 30 02:00) stays 100% on Nov 29.
+    const day = dateKey(s.opened_at || s.closed_at);
+    if (day) map.set(String(s.id), day);
+  }
+  return map;
+}
+
+function rowBusinessDay(r, shiftDayMap) {
+  if (!r || typeof r !== 'object') return '';
+  if (Object.prototype.hasOwnProperty.call(r, 'opened_at')) {
+    return dateKey(r.opened_at || r.closed_at);
+  }
+  const sid = r.shift_id != null ? String(r.shift_id) : '';
+  if (sid && shiftDayMap && shiftDayMap.has(sid)) {
+    return shiftDayMap.get(sid);
+  }
+  return dateKey(r.date_time || r.closed_at || r.opened_at);
+}
+
 function buildDaily(store, date) {
   const rows = collectRows(store);
+  const shiftDayMap = buildShiftBusinessDayMap(rows.shifts);
   const key = date || dateKey(new Date());
-  const match = (r) => dateKey(r.date_time || r.closed_at || r.opened_at) === key;
+  const match = (r) => rowBusinessDay(r, shiftDayMap) === key;
   const aggregated = aggregateRange(rows, match);
   const outOfStock = store?.snapshot?.outOfStock || [];
   return { date: key, outOfStock, ...aggregated };
@@ -559,20 +602,21 @@ function buildDaily(store, date) {
 
 function buildMonthly(store, month) {
   const rows = collectRows(store);
+  const shiftDayMap = buildShiftBusinessDayMap(rows.shifts);
   const key = month || monthKey(new Date());
   const days = [];
   const allDates = new Set();
   for (const r of [...rows.shifts, ...rows.invoices, ...rows.purchases, ...rows.expenses, ...rows.returns, ...(rows.refunds || [])]) {
-    const d = dateKey(r.date_time || r.closed_at || r.opened_at);
+    const d = rowBusinessDay(r, shiftDayMap);
     if (d && d.slice(0, 7) === key) allDates.add(d);
   }
   for (const d of Array.from(allDates).sort()) {
-    const day = aggregateRange(rows, (r) => dateKey(r.date_time || r.closed_at || r.opened_at) === d);
+    const day = aggregateRange(rows, (r) => rowBusinessDay(r, shiftDayMap) === d);
     days.push({ date: d, totals: day.totals });
   }
   const overall = aggregateRange(
     rows,
-    (r) => (dateKey(r.date_time || r.closed_at || r.opened_at) || '').slice(0, 7) === key
+    (r) => (rowBusinessDay(r, shiftDayMap) || '').slice(0, 7) === key
   );
   return { month: key, days, ...overall };
 }
@@ -639,7 +683,7 @@ function renderShiftPage(pharmacyId, shiftId, data, meta = {}) {
     : '<span class="pill" style="border-color:rgba(251,191,36,.4);background:rgba(251,191,36,.12);color:#fbbf24">وردية مفتوحة</span>';
   const opened = s.opened_at ? new Date(s.opened_at) : null;
   const closed = s.closed_at ? new Date(s.closed_at) : null;
-  const fmt = (d) => d && !Number.isNaN(d.getTime()) ? d.toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+  const fmt = (d) => d && !Number.isNaN(d.getTime()) ? d.toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short', timeZone: CAIRO_TIMEZONE }) : '—';
   const diffClass = Number(t.discrepancy || 0) === 0 ? 'green' : Number(t.discrepancy) > 0 ? 'amber' : 'red';
 
   const itemsRows = data.items.length

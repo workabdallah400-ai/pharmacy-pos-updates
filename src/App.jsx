@@ -16,6 +16,7 @@ import { SettingsView } from './components/SettingsView';
 import { PlaceholderView } from './components/PlaceholderView';
 import { ActivationScreen } from './components/ActivationScreen';
 import { FirstRunSetupScreen } from './components/FirstRunSetupScreen';
+import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { OpenShiftModal } from './components/OpenShiftModal';
 import { ConfirmHost } from './components/ConfirmDialog';
 import { checkLicenseStatus } from './utils/licenseManager';
@@ -99,10 +100,11 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // --- Cloud identity ------------------------------------------------------
-  // Every installation owns its pharmacy id and its own token on the
-  // permanent cloud host, so two pharmacies never share a report.
+  // --- Cloud identity (Opt-In ONLY — app is 100% offline-first by default) ---
   useEffect(() => {
+    const settings = readSettings();
+    if (settings.enableCloudSync !== true) return undefined;
+
     let cancelled = false;
     const run = async () => {
       ensureCloudToken();
@@ -122,12 +124,13 @@ export default function App() {
     };
   }, []);
 
-  // --- Auto-start the free public Cloudflare tunnel -----------------------
-  // When the pharmacy chose the public URL for the shift QR code, the tunnel
-  // must be alive as soon as the app starts — otherwise a printed QR code
-  // would point to a dead address. The tunnel URL is re-resolved every time
-  // the main process announces a new public URL.
+  // --- Optional Cloudflare tunnel (Opt-In ONLY) ----------------------------
   useEffect(() => {
+    const initialSettings = readSettings();
+    if (initialSettings.enableCloudSync !== true || initialSettings.useCloudflareTunnel !== true) {
+      return undefined;
+    }
+
     let cancelled = false;
 
     const off = onTunnelUrl((url) => {
@@ -137,11 +140,10 @@ export default function App() {
 
     const run = async () => {
       const settings = readSettings();
-      if (!settings.useCloudflareTunnel) return;
-      if (settings.autoStartTunnel === false) return;
+      if (settings.enableCloudSync !== true) return;
+      if (settings.useCloudflareTunnel !== true) return;
+      if (settings.autoStartTunnel !== true) return;
       if (!isTunnelSupported()) return;
-      // A permanent cloud host (Worker / VPS) is already configured — the
-      // temporary quick tunnel is not needed and would only waste traffic.
       if (String(settings.reportBaseUrl || '').trim()) return;
       if (String(settings.permanentReportUrl || '').trim()) return;
 
@@ -153,8 +155,6 @@ export default function App() {
         return;
       }
 
-      // First launch on this machine: fetch the small Cloudflare helper
-      // once (53 MB) so the tunnel can open without any manual step.
       if (!state || !state.available) {
         const dl = await downloadCloudflared().catch(() => null);
         if (cancelled) return;
@@ -167,8 +167,6 @@ export default function App() {
       await initReportServer(true).catch(() => {});
     };
 
-    // Give the embedded report server a moment to boot before the tunnel
-    // points at its port.
     const timer = setTimeout(run, 1500);
     return () => {
       cancelled = true;
@@ -177,33 +175,24 @@ export default function App() {
     };
   }, []);
 
-  // --- Silent auto-update check -----------------------------------------
+  // --- Silent auto-update check (Opt-In ONLY) ------------------------------
   const [updateBanner, setUpdateBanner] = useState(null);
 
-  // Keep the hosted reports fresh (every 60 min). Free cloud tiers wipe their
-  // disk when they sleep, so the pharmacy PC periodically re-pushes a full
-  // snapshot — that is what makes the public QR link always work.
+  // Keep the hosted reports fresh ONLY when the pharmacy explicitly opted into
+  // online cloud sync. Offline pharmacies never touch the internet.
   useEffect(() => {
-    let settings = {};
-    try {
-      settings = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}') || {};
-    } catch (e) {}
-    if (settings.enableCloudSync === false) return undefined;
+    const settings = readSettings();
+    if (settings.enableCloudSync !== true) return undefined;
 
-    // A permanent cloud host (the Cloudflare Worker) gets a fresh snapshot
-    // every 15 minutes; the local LAN server can wait an hour.
     const remoteReport = String(settings.reportBaseUrl || settings.permanentReportUrl || '').trim();
     sqliteService.startHeartbeat(remoteReport ? 15 * 60 * 1000 : 60 * 60 * 1000);
-    // Also refresh shortly after start-up so a restarted PC restores the
-    // cloud copy without waiting for the next heartbeat.
     const initial = setTimeout(() => {
       claimCloudIdentity().catch(() => {});
       sqliteService.refreshCloudReports().catch(() => {});
     }, 15000);
 
-    // The internet came back → push everything that was waiting in the
-    // outbox right now, so the owner sees the new numbers immediately.
     const handleOnline = () => {
+      if (readSettings().enableCloudSync !== true) return;
       claimCloudIdentity().catch(() => {});
       sqliteService.refreshCloudReports().catch(() => {});
     };
@@ -217,22 +206,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const settings = readSettings();
+    if (settings.autoCheckUpdates !== true) return undefined;
+
     let cancelled = false;
     const run = async () => {
-      // Updates always come from the official GitHub Releases feed. Do not
-      // use a saved LAN/report-server URL, which may contain an old feed.
       const res = await checkForUpdates();
       if (!cancelled && res && res.available) {
         setUpdateBanner((prev) => {
-          // Never interrupt an in-progress download/install.
           if (prev && (prev.stage === 'downloading' || prev.stage === 'installing')) return prev;
           return { version: res.version, stage: 'available', progress: 0 };
         });
       }
     };
-    // Once when the program opens, then every 30 minutes (GitHub allows only
-    // 60 unauthenticated requests per hour, so a minute-by-minute poll used to
-    // exhaust the limit and silently stop finding updates).
     run();
     const interval = window.setInterval(run, 30 * 60 * 1000);
 
@@ -495,18 +481,10 @@ export default function App() {
     setHasUnreadShortages(true);
   };
 
-  // Load the full medicine catalog from SQLite so shared views
-  // (shortages, purchases, reports) always see the real quantities.
-  // This runs once after login, not on the login screen: reading 70k+ rows
-  // while the cashier types their password was freezing the username field.
-  const reloadMedicinesFromDb = async () => {
-    try {
-      const rows = await sqliteService.getAllMedicines(100000);
-      if (Array.isArray(rows)) setMedicines(rows);
-    } catch (e) {
-      console.warn('Failed to load medicines from SQLite:', e);
-    }
-  };
+  // Low-RAM mode for 4GB pharmacy PCs: never load 70k-100k medicines into root
+  // React state. Every screen (POS, Products, Shortages, Purchases, Alternatives)
+  // queries SQLite's indexed tables directly in 1-5ms.
+  const reloadMedicinesFromDb = async () => {};
 
   // Clear red shortage badge when navigating to shortages tab
   const handleSelectTab = (tabId) => {
@@ -525,28 +503,6 @@ export default function App() {
       return () => clearTimeout(timer);
     }
   }, [shortageToast]);
-
-  useEffect(() => {
-    if (!currentUser) return;
-    let cancelled = false;
-    const run = () => {
-      if (!cancelled) reloadMedicinesFromDb();
-    };
-    // Let the POS paint and accept input first; the 70k-row catalogue can load
-    // a moment later without freezing the screen the cashier just opened.
-    const timer = setTimeout(() => {
-      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-        window.requestIdleCallback(run, { timeout: 2500 });
-      } else {
-        run();
-      }
-    }, 700);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.id]);
 
   // 2. Shared Suppliers State
   const [suppliers, setSuppliers] = useState(() => {
@@ -619,7 +575,10 @@ export default function App() {
     setActiveTab(resolveDeepLinkTab() || 'pos');
   };
 
-  // Only admins (or users explicitly granted settings access) may open Settings.
+  // Role-based view permissions (enforced on BOTH Sidebar AND rendered routes so hash deep-links cannot bypass RBAC)
+  const canManageStock = hasPermission(currentUser, 'canManageStock');
+  const canCloseShift = hasPermission(currentUser, 'canCloseShift');
+  const canViewReports = hasPermission(currentUser, 'canViewReports');
   const canManageSettings = hasPermission(currentUser, 'canManageSettings');
 
   const handleOpenLicenseSettings = () => {
@@ -877,6 +836,26 @@ export default function App() {
     );
   }
 
+  // 5b. Mandatory Password Change Gate (enforces must_change_password flag from SQLite)
+  if (currentUser.must_change_password === true || Number(currentUser.must_change_password) === 1) {
+    return (
+      <>
+        {updateBannerNode}
+        <ForcePasswordChangeScreen
+          currentUser={currentUser}
+          onPasswordChanged={() => {
+            const updatedUser = { ...currentUser, must_change_password: 0 };
+            setCurrentUser(updatedUser);
+            try {
+              sqliteService.setCurrentUser(updatedUser);
+              localStorage.setItem('PHARMACY_CURRENT_USER', JSON.stringify(updatedUser));
+            } catch (e) {}
+          }}
+        />
+      </>
+    );
+  }
+
   
 
   // 4. Master Shell & Workspace
@@ -956,18 +935,11 @@ export default function App() {
                   if (Array.isArray(soldIds) && soldIds.length > 0) {
                     const freshRows = await sqliteService.getMedicinesByIds(soldIds);
                     if (freshRows.length > 0) {
-                      const freshById = new Map(freshRows.map((m) => [Number(m.id), m]));
-                      const newlyShort = [];
-                      const next = medicines.map((m) => {
-                        const fresh = freshById.get(Number(m.id));
-                        if (!fresh) return m;
+                      const newlyShort = freshRows.filter((fresh) => {
                         const reorder = reorderLevelOf(fresh);
-                        const before = effectiveStockBoxes(m);
                         const after = effectiveStockBoxes(fresh);
-                        if (before > reorder && after <= reorder) newlyShort.push(fresh);
-                        return fresh;
+                        return after <= reorder;
                       });
-                      setMedicines(next);
                       announceShortages(newlyShort);
                     }
                   }
@@ -976,14 +948,14 @@ export default function App() {
                 } catch (e) {}
               }}
             />
-          ) : activeTab === 'products' ? (
+          ) : activeTab === 'products' && canManageStock ? (
             <ProductsView
               currentUser={currentUser}
               medicines={medicines}
               onSaveMedicine={handleSaveMedicine}
               onDeleteMedicine={handleDeleteMedicine}
             />
-          ) : activeTab === 'purchases' ? (
+          ) : activeTab === 'purchases' && canManageStock ? (
             <PurchasesView
               purchases={purchases}
               suppliers={suppliers}
@@ -994,27 +966,28 @@ export default function App() {
               initialPurchaseData={pendingPurchaseData}
               onClearInitialPurchaseData={() => setPendingPurchaseData(null)}
             />
-          ) : activeTab === 'shortages' ? (
+          ) : activeTab === 'shortages' && canManageStock ? (
             <ShortagesView
               medicines={medicines}
               suppliers={suppliers}
               onConvertToPurchase={handleConvertToPurchase}
             />
-          ) : activeTab === 'expiry' ? (
+          ) : activeTab === 'expiry' && canManageStock ? (
             <ExpiryView
+              currentUser={currentUser}
               suppliers={suppliers}
               onReturnToSupplier={handleReturnToSupplier}
               onDeductMedicineStock={handleDeductMedicineStock}
             />
-          ) : activeTab === 'customers' ? (
+          ) : activeTab === 'customers' && canCloseShift ? (
             <CustomersView />
-          ) : activeTab === 'shifts' ? (
+          ) : activeTab === 'shifts' && canCloseShift ? (
             <ShiftsView
               currentShift={currentShift}
               currentUser={currentUser}
               onUpdateCurrentShift={setCurrentShift}
             />
-          ) : activeTab === 'reports' ? (
+          ) : activeTab === 'reports' && canViewReports ? (
             <ReportsView currentUser={currentUser} />
           ) : activeTab === 'settings' && canManageSettings ? (
             <SettingsView

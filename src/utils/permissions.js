@@ -96,18 +96,30 @@ export function hasPermission(user, key) {
  *  - The last active admin cannot be deleted or disabled.
  *  - Current user cannot delete themselves.
  */
-export function canManageUser({ actor, targetUser = null, action, requestedRole, requestedPermissions, totalAdminsCount = 1 }) {
+export function canManageUser({
+  actor,
+  targetUser = null,
+  action,
+  requestedRole,
+  requestedPermissions,
+  requestedIsActive,
+  totalAdminsCount = 1
+}) {
   if (!actor) {
     return { allowed: false, error: 'يجب تسجيل الدخول لتنفيذ هذه العملية.' };
   }
 
-  const isActorOwner = Boolean(actor.is_owner || (actor.role === 'admin' && actor.is_owner !== false));
-  const isTargetOwner = Boolean(targetUser?.is_owner);
+  // SQLite stores is_owner as 0 or 1; only exact true or 1 grants Owner status.
+  const isActorOwner = actor.is_owner === true || Number(actor.is_owner) === 1;
+  const isTargetOwner = targetUser?.is_owner === true || Number(targetUser?.is_owner) === 1;
 
   // Self-modification protection on role and permissions
   if (action !== 'create' && targetUser && Number(targetUser.id) === Number(actor.id)) {
     if (action === 'delete') {
       return { allowed: false, error: 'لا يمكن للمستخدم حذف حسابه الخاص.' };
+    }
+    if (requestedIsActive === false) {
+      return { allowed: false, error: 'لا يمكن للمستخدم تعطيل حسابه الخاص.' };
     }
     if (requestedRole && requestedRole !== actor.role) {
       return { allowed: false, error: 'لا يمكنك تغيير دور حسابك بنفسك.' };
@@ -117,9 +129,17 @@ export function canManageUser({ actor, targetUser = null, action, requestedRole,
     }
   }
 
-  // Deleting the last admin
-  if (action === 'delete' && targetUser?.role === 'admin' && totalAdminsCount <= 1) {
-    return { allowed: false, error: 'لا يمكن حذف المدير الوحيد المتبقي في النظام.' };
+  // Last active admin protection (delete, disable, or demote)
+  if (targetUser?.role === 'admin' && totalAdminsCount <= 1) {
+    if (action === 'delete') {
+      return { allowed: false, error: 'لا يمكن حذف المدير الوحيد المتبقي في النظام.' };
+    }
+    if (requestedIsActive === false) {
+      return { allowed: false, error: 'لا يمكن تعطيل المدير الوحيد المتبقي في النظام.' };
+    }
+    if (requestedRole && requestedRole !== 'admin') {
+      return { allowed: false, error: 'لا يمكن خفض صلاحية المدير الوحيد المتبقي في النظام.' };
+    }
   }
 
   // Protecting the Owner account
@@ -137,14 +157,14 @@ export function canManageUser({ actor, targetUser = null, action, requestedRole,
     return { allowed: false, error: 'ليس لديك صلاحية إدارة المستخدمين (canManageUsers).' };
   }
 
-  // Pharmacist or custom manager cannot create or edit admins or pharmacists
+  // Pharmacist or custom manager cannot create or edit non-cashier roles (strict allowlist)
   if (actor.role !== 'admin') {
     if (action === 'create') {
-      if (requestedRole === 'admin' || requestedRole === 'pharmacist') {
+      if (requestedRole && requestedRole !== 'cashier') {
         return { allowed: false, error: 'صلاحياتك تسمح بإنشاء حسابات الموظفين (الكاشير) فقط.' };
       }
     } else {
-      if (targetUser?.role === 'admin' || targetUser?.role === 'pharmacist') {
+      if (targetUser?.role !== 'cashier') {
         return { allowed: false, error: 'لا يمكنك تعديل أو حذف حسابات المديرين أو الصيادلة.' };
       }
       if (requestedRole && requestedRole !== 'cashier') {

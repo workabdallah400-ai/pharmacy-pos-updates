@@ -22,24 +22,26 @@ import { hasPermission } from '../utils/permissions';
 import { sqliteService } from '../db/sqliteService';
 import { ReturnInvoiceModal } from './ReturnInvoiceModal';
 import { confirmDialog } from './ConfirmDialog';
+import { downloadCsvFile } from '../utils/csvExport';
+import {
+  toBusinessDateKey,
+  buildShiftBusinessDayMap,
+  getBusinessDateKey,
+  getActiveBusinessDay
+} from '../utils/businessDay';
 
 export function ReportsView({ currentUser }) {
   const [invoices, setInvoices] = useState([]);
   const [refunds, setRefunds] = useState([]);
+  const [shifts, setShifts] = useState([]);
   const [topSellers, setTopSellers] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
 
   // Date range filters for invoices log.
-  // Default to TODAY so the headline "إجمالي مبيعات اليوم" really is today's
-  // figure. It used to sum the last 200 invoices regardless of date, which made
-  // the number cumulative on any pharmacy that had been running for a while.
-  const todayKey = () => {
-    const d = new Date();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${d.getFullYear()}-${m}-${day}`;
-  };
+  // Default to the active business day (current open shift's opening day if an
+  // overnight shift is still open after midnight, otherwise today in Cairo).
+  const todayKey = () => toBusinessDateKey(new Date());
   const [fromDate, setFromDate] = useState(todayKey);
   const [toDate, setToDate] = useState(todayKey);
 
@@ -47,6 +49,7 @@ export function ReportsView({ currentUser }) {
   const [modalInvoiceItems, setModalInvoiceItems] = useState([]);
   const [modalInvoiceRefunds, setModalInvoiceRefunds] = useState([]);
   const [isLoadingModalItems, setIsLoadingModalItems] = useState(false);
+  const [isRefunding, setIsRefunding] = useState(false);
   const [showReturnModal, setShowReturnModal] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
 
@@ -76,18 +79,28 @@ export function ReportsView({ currentUser }) {
     }
   };
 
-  // Load Invoices and Refunds from SQLite on mount
+  // Load Invoices, Refunds, and Shifts from SQLite on mount
   useEffect(() => {
     let isCurrent = true;
     const fetchData = async () => {
       try {
-        const [dbInvoices, dbRefunds] = await Promise.all([
-          sqliteService.getInvoices(200),
-          sqliteService.getAllRefunds(300)
+        const [dbInvoices, dbRefunds, dbShifts, activeShift] = await Promise.all([
+          sqliteService.getInvoices(300),
+          sqliteService.getAllRefunds(300),
+          sqliteService.getShiftsHistory(250),
+          sqliteService.getCurrentShift().catch(() => null)
         ]);
         if (isCurrent) {
           if (dbInvoices) setInvoices(dbInvoices);
           if (dbRefunds) setRefunds(dbRefunds);
+          if (dbShifts) setShifts(dbShifts);
+          if (activeShift && activeShift.status !== 'CLOSED' && activeShift.opened_at) {
+            const activeDay = getActiveBusinessDay(activeShift);
+            if (activeDay) {
+              setFromDate(activeDay);
+              setToDate(activeDay);
+            }
+          }
         }
       } catch (err) {
         console.warn('SQLite data fetch error:', err);
@@ -108,12 +121,10 @@ export function ReportsView({ currentUser }) {
     return Number.isFinite(explicit) && explicit !== 0 ? explicit : Math.max(0, getInvoiceTotal(inv) - getInvoiceCost(inv));
   };
 
-  // Invoices inside the selected range (defaults to today). Every headline
-  // figure below is computed from this set, not from the whole history.
-  const dayKeyOf = (row) => {
-    const raw = row.created_at || row.date_time || row.date || '';
-    return String(raw).slice(0, 10);
-  };
+  // Business-day attribution: overnight night-shift invoices belong to the
+  // calendar day on which their shift OPENED, never split at 00:00 midnight.
+  const shiftBusinessDayMap = buildShiftBusinessDayMap(shifts);
+  const dayKeyOf = (row) => getBusinessDateKey(row, shiftBusinessDayMap);
   const inRange = (row) => {
     const key = dayKeyOf(row);
     if (!key) return false;
@@ -178,7 +189,11 @@ export function ReportsView({ currentUser }) {
     if (i.payment_method === 'مختلط') return acc + (Number(i.paid_cash) || 0);
     return acc;
   }, 0);
-  const grossVisa = scopedInvoices.filter((i) => i.payment_method === 'فيزا').reduce((acc, i) => acc + getInvoiceTotal(i), 0);
+  const grossVisa = scopedInvoices.reduce((acc, i) => {
+    if (i.payment_method === 'فيزا') return acc + getInvoiceTotal(i);
+    if (i.payment_method === 'مختلط') return acc + (Number(i.paid_card) || 0);
+    return acc;
+  }, 0);
   const grossInstapay = scopedInvoices.filter((i) => i.payment_method === 'إنستاباي').reduce((acc, i) => acc + getInvoiceTotal(i), 0);
   const grossCredit = scopedInvoices.reduce((acc, i) => {
     if (i.payment_method === 'آجل') return acc + getInvoiceTotal(i);
@@ -194,17 +209,7 @@ export function ReportsView({ currentUser }) {
   // Filtered invoices
   const filteredInvoices = invoices.filter((inv) => {
     if (paymentFilter !== 'ALL' && inv.payment_method !== paymentFilter) return false;
-
-    // Filter by Date Range (e.g. from 2026-10-01 to 2026-10-02)
-    const invDateStr = inv.created_at || inv.date_time || '';
-    if (fromDate) {
-      const invDay = invDateStr.slice(0, 10);
-      if (invDay < fromDate) return false;
-    }
-    if (toDate) {
-      const invDay = invDateStr.slice(0, 10);
-      if (invDay > toDate) return false;
-    }
+    if (!inRange(inv)) return false;
 
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -216,27 +221,21 @@ export function ReportsView({ currentUser }) {
     return true;
   });
 
-  // Export Invoices Report to CSV
+  // Export Invoices Report to CSV (Blob-based + formula-injection safe)
   const handleExportCSV = () => {
     try {
       const headers = ['رقم الفاتورة', 'الوقت', 'الكاشير', 'العميل', 'طريقة الدفع', 'الإجمالي', 'الصافي'];
       const rows = filteredInvoices.map((i) => [
-        `"#${i.invoice_number || i.id}"`,
-        `"${i.created_at || ''}"`,
-        `"${i.cashier_name || ''}"`,
-        `"${i.customer_name || 'نقدي'}"`,
-        `"${i.payment_method || 'كاش'}"`,
+        `#${i.invoice_number || i.id}`,
+        i.created_at || '',
+        i.cashier_name || '',
+        i.customer_name || 'نقدي',
+        i.payment_method || 'كاش',
         i.total || 0,
         i.net_total || i.total || 0
       ]);
 
-      const csv = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-      const link = document.createElement('a');
-      link.href = encodeURI(csv);
-      link.download = `تقرير_المبيعات_${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadCsvFile(`تقرير_المبيعات_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
       showToast('تم تصدير تقرير المبيعات بنجاح 📥');
     } catch (e) {
       showToast('حدث خطأ أثناء تصدير التقرير');
@@ -306,7 +305,7 @@ export function ReportsView({ currentUser }) {
             <div>
               <span className="text-xs text-slate-400 font-medium block mb-1">صافي الأرباح المحققة</span>
               <div className="text-2xl font-black text-emerald-400 font-mono" dir="ltr">
-                +{netProfit.toFixed(2)} <span className="text-xs font-bold text-emerald-300">ج.م</span>
+                {netProfit >= 0 ? `+${netProfit.toFixed(2)}` : netProfit.toFixed(2)} <span className="text-xs font-bold text-emerald-300">ج.م</span>
               </div>
               <span className="text-[10px] text-slate-400 font-mono">
                 هامش الربح: {totalSales > 0 ? ((netProfit / totalSales) * 100).toFixed(1) : 0}%
@@ -757,20 +756,24 @@ export function ReportsView({ currentUser }) {
               {canRefund && selectedInvoiceForModal.status !== 'REFUNDED' && (
                 <button
                   type="button"
+                  disabled={isLoadingModalItems || isRefunding}
                   onClick={async () => {
+                    if (isLoadingModalItems || isRefunding) return;
                     const alreadyRefunded = modalInvoiceRefunds.reduce((s, r) => s + (Number(r.refund_amount) || 0), 0);
                     const remainingToRefund = Math.max(0, getInvoiceTotal(selectedInvoiceForModal) - alreadyRefunded);
                     if (remainingToRefund <= 0) {
                       showToast('تم استرجاع هذه الفاتورة بالكامل مسبقاً.');
                       return;
                     }
-                    if (!(await confirmDialog({
-                      title: 'تأكيد استرجاع الفاتورة',
-                      message: `هل أنت متأكد من استرجاع الفاتورة #${selectedInvoiceForModal.invoice_number || selectedInvoiceForModal.id} بقيمة ${remainingToRefund.toFixed(2)} ج.م ورد البضاعة للمخزن والمبلغ للعميل؟`,
-                      confirmLabel: 'استرجاع الفاتورة',
-                      danger: true
-                    }))) return;
+                    setIsRefunding(true);
                     try {
+                      if (!(await confirmDialog({
+                        title: 'تأكيد استرجاع الفاتورة',
+                        message: `هل أنت متأكد من استرجاع الفاتورة #${selectedInvoiceForModal.invoice_number || selectedInvoiceForModal.id} بقيمة ${remainingToRefund.toFixed(2)} ج.م ورد البضاعة للمخزن والمبلغ للعميل؟`,
+                        confirmLabel: 'استرجاع الفاتورة',
+                        danger: true
+                      }))) return;
+
                       const items = await sqliteService.getInvoiceItems(selectedInvoiceForModal.id);
                       await sqliteService.refundInvoice({
                         invoice_id: selectedInvoiceForModal.id,
@@ -789,12 +792,14 @@ export function ReportsView({ currentUser }) {
                       setRefunds(freshRefunds || []);
                     } catch (e) {
                       showToast('خطأ في إتمام المرتجع: ' + (e.message || e));
+                    } finally {
+                      setIsRefunding(false);
                     }
                   }}
-                  className="py-2.5 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  className="py-2.5 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   title="استرجاع الفاتورة ورد المخزون والفلوس"
                 >
-                  <span>🔄 مرتجع بيع</span>
+                  <span>{isRefunding ? 'جاري الاسترجاع...' : '🔄 مرتجع بيع'}</span>
                 </button>
               )}
 

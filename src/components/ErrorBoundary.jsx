@@ -23,6 +23,7 @@ export class ErrorBoundary extends React.Component {
   handleResetStorage = () => {
     try {
       localStorage.removeItem('PHARMACY_ACTIVE_SHIFT');
+      localStorage.removeItem('PHARMACY_ACTIVE_CART');
       localStorage.removeItem('PHARMACY_CART_ITEMS');
     } catch (e) {}
     window.location.reload();

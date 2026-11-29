@@ -256,6 +256,11 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 font-cairo select-none">
+      {toastMessage && (
+        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[60] bg-gradient-to-r from-purple-700 to-teal-600 text-white px-5 py-2.5 rounded-xl shadow-2xl border border-purple-400/40 text-xs font-bold animate-fadeIn">
+          {toastMessage}
+        </div>
+      )}
       <div className="bg-[#111A2B] border border-[#23324D] rounded-3xl w-full max-w-5xl h-[88vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         
         {/* Header */}

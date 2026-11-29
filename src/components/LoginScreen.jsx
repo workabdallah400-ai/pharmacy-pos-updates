@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Eye, EyeOff, LogIn, Database, Sparkles, CheckCircle2,
-  Crown, Stethoscope, User, Lock, AlertCircle, RefreshCw
+  Crown, Stethoscope, User, Lock, AlertCircle, RefreshCw, KeyRound, Copy, X
 } from 'lucide-react';
 import { sqliteService } from '../db/sqliteService';
+import { getMachineId } from '../utils/licenseManager';
 
 export function LoginScreen({ onLoginSuccess }) {
   const [username, setUsername] = useState('');
@@ -14,6 +15,17 @@ export function LoginScreen({ onLoginSuccess }) {
   const [isSuccess, setIsSuccess] = useState(false);
   const [dbReady, setDbReady] = useState(false);
   const [recentUsers, setRecentUsers] = useState([]);
+
+  // Offline Developer-Signed Password Reset Modal State
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetToken, setResetToken] = useState('');
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
+  const [copiedMachineId, setCopiedMachineId] = useState(false);
+  const machineId = getMachineId();
 
   const usernameRef = useRef(null);
 
@@ -81,6 +93,60 @@ export function LoginScreen({ onLoginSuccess }) {
     setTimeout(() => {
       document.getElementById('login-password-input')?.focus();
     }, 50);
+  };
+
+  const selectedUserObj = recentUsers.find((u) => u.username === username.trim()) || null;
+
+  const handleCopyMachineId = async () => {
+    try {
+      await navigator.clipboard.writeText(machineId);
+      setCopiedMachineId(true);
+      setTimeout(() => setCopiedMachineId(false), 2000);
+    } catch (_) {}
+  };
+
+  const handleDeveloperPasswordReset = async (e) => {
+    e?.preventDefault();
+    setResetError('');
+    if (!resetToken.trim()) {
+      setResetError('يرجى لصق كود إعادة التعيين المرسل من الدعم الفني (يبدأ بـ LIC2.).');
+      return;
+    }
+    if (!resetNewPass || resetNewPass.length < 6) {
+      setResetError('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.');
+      return;
+    }
+    if (resetNewPass !== resetConfirmPass) {
+      setResetError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
+    setResetBusy(true);
+    try {
+      const res = await sqliteService.resetPasswordWithDeveloperToken({
+        username: username.trim(),
+        token: resetToken.trim(),
+        newPassword: resetNewPass,
+        machineId
+      });
+      if (res.success) {
+        if (res.username) setUsername(res.username);
+        setPassword('');
+        setResetToken('');
+        setResetNewPass('');
+        setResetConfirmPass('');
+        setShowResetModal(false);
+        setResetSuccessMsg(res.message || 'تم إعادة تعيين كلمة المرور بنجاح! سجّل الدخول الآن.');
+        setErrorMessage('');
+        setTimeout(() => document.getElementById('login-password-input')?.focus(), 100);
+      } else {
+        setResetError(res.error || 'تعذر التحقق من كود إعادة التعيين.');
+      }
+    } catch (err) {
+      setResetError(err?.message || 'حدث خطأ غير متوقع أثناء إعادة التعيين.');
+    } finally {
+      setResetBusy(false);
+    }
   };
 
   const roleIcon = (role) => {
@@ -208,7 +274,13 @@ export function LoginScreen({ onLoginSuccess }) {
             </div>
 
             {/* Error / Success Message */}
-            <div className="min-h-[24px]">
+            <div className="min-h-[24px] space-y-1.5">
+              {resetSuccessMsg && !errorMessage && (
+                <div className="flex items-center gap-2 text-emerald-400 text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 rounded-xl">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{resetSuccessMsg}</span>
+                </div>
+              )}
               {errorMessage && (
                 <div className="flex items-center gap-2 text-rose-400 text-xs font-medium bg-rose-500/10 border border-rose-500/30 px-3 py-2 rounded-xl">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -245,9 +317,145 @@ export function LoginScreen({ onLoginSuccess }) {
               </span>
             </button>
 
+            {/* Forgot Password Trigger */}
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setResetError('');
+                  setShowResetModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-400 hover:text-teal-300 transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>نسيت كلمة المرور؟</span>
+              </button>
+            </div>
+
           </form>
         </div>
       </main>
+
+      {/* Offline Developer-Signed Password Reset Modal */}
+      {showResetModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-[#111A2B] border border-[#23324D] rounded-3xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#23324D]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-400 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-white">إعادة تعيين كلمة المرور (أوفلاين)</h2>
+                  <p className="text-[11px] text-slate-400">
+                    {selectedUserObj ? `الحساب: ${selectedUserObj.full_name} (${selectedUserObj.username})` : 'حساب المالك / المدير العام'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResetModal(false)}
+                className="w-8 h-8 rounded-xl bg-[#17233A] hover:bg-[#23324D] text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {selectedUserObj && selectedUserObj.role !== 'admin' && !selectedUserObj.is_owner && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs leading-relaxed">
+                💡 ملاحظة: لحسابات الموظفين، يمكن لمدير الصيدلية تغيير كلمة المرور مباشرة من <b>الإعدادات ← المستخدمين</b>. أو يمكنك استخدام كود الدعم الفني أدناه.
+              </div>
+            )}
+
+            {/* Step 1: Machine ID to send via WhatsApp */}
+            <div className="bg-[#0B1220] border border-[#23324D] rounded-2xl p-3.5 space-y-2">
+              <div className="text-xs font-bold text-slate-300">① أرسل كود الجهاز للدعم الفني (واتساب):</div>
+              <div className="flex items-center justify-between gap-2 bg-[#17233A] border border-[#23324D] rounded-xl px-3 py-2">
+                <span className="font-mono text-xs font-extrabold text-teal-300 tracking-wider" dir="ltr">
+                  {machineId}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyMachineId}
+                  className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>{copiedMachineId ? 'تم النسخ ✓' : 'نسخ'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Step 2: Paste Developer Reset Code + New Password */}
+            <form onSubmit={handleDeveloperPasswordReset} className="space-y-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-slate-300">
+                  ② الصق كود إعادة التعيين المرسل من الدعم الفني:
+                </label>
+                <textarea
+                  rows={3}
+                  value={resetToken}
+                  onChange={(e) => { setResetToken(e.target.value); setResetError(''); }}
+                  placeholder="LIC2...."
+                  dir="ltr"
+                  className="w-full bg-[#0B1220] border border-[#23324D] focus:border-teal-400 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none resize-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-300">كلمة المرور الجديدة</label>
+                  <input
+                    type="password"
+                    value={resetNewPass}
+                    onChange={(e) => { setResetNewPass(e.target.value); setResetError(''); }}
+                    placeholder="6 أحرف على الأقل..."
+                    className="w-full bg-[#0B1220] border border-[#23324D] focus:border-teal-400 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-300">تأكيد كلمة المرور</label>
+                  <input
+                    type="password"
+                    value={resetConfirmPass}
+                    onChange={(e) => { setResetConfirmPass(e.target.value); setResetError(''); }}
+                    placeholder="أعد كتابة كلمة المرور..."
+                    className="w-full bg-[#0B1220] border border-[#23324D] focus:border-teal-400 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {resetError && (
+                <div className="flex items-center gap-2 text-rose-400 text-xs font-medium bg-rose-500/10 border border-rose-500/30 px-3 py-2 rounded-xl">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{resetError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-l from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-black disabled:opacity-50 cursor-pointer"
+                >
+                  {resetBusy ? 'جاري التحقق والحفظ...' : 'تأكيد وإعادة تعيين كلمة المرور'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowResetModal(false)}
+                  className="px-4 py-2.5 rounded-xl bg-[#17233A] hover:bg-[#23324D] text-slate-300 text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Footer */}
       <footer className="relative z-10 w-full max-w-md flex items-center justify-between text-xs text-slate-400 bg-[#111A2B]/80 backdrop-blur border border-[#23324D] px-4 py-2.5 rounded-2xl shadow-sm">

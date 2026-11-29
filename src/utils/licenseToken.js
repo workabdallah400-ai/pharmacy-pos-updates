@@ -158,9 +158,10 @@ async function verifyEd25519Signature(jwkPublicKey, signatureBytes, messageBytes
         signatureBytes,
         messageBytes
       );
-      if (ok) return true;
+      // WebCrypto succeeded and returned a definitive boolean — do not fall through on false.
+      return Boolean(ok);
     } catch (e) {
-      // Fall through to node crypto / electron fallback if WebCrypto failed or unsupported
+      // Fall through to node crypto / electron fallback only if WebCrypto Ed25519 is unsupported
     }
   }
 
@@ -246,21 +247,32 @@ export async function verifyLicenseToken(token, {
     throw new Error(`نوع الترخيص (${payload.typ}) غير معروف.`);
   }
 
-  // 6. Issued At (iat) clock check (max 24 hours into the future)
+  // 6. Issued At (iat) clock check (must be a valid positive unix timestamp, max 24h in future)
+  if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat <= 0) {
+    throw new Error('تاريخ إصدار الترخيص (iat) مفقود أو غير صالح.');
+  }
   const nowSec = Math.floor(now / 1000);
   const maxAllowedIat = nowSec + (24 * 60 * 60);
   if (payload.iat > maxAllowedIat) {
     throw new Error('تاريخ إصدار الترخيص يقع في المستقبل! تأكد من ضبط ساعة الجهاز.');
   }
 
-  // 7. Expiry check for TIMED
-  if (payload.typ === 'TIMED') {
+  // 7. Expiry check for TIMED and RESET_PIN
+  if (payload.typ === 'TIMED' || payload.typ === 'RESET_PIN') {
     if (!payload.exp || typeof payload.exp !== 'number') {
-      throw new Error('ترخيص المدة المحددة لا يحتوي على تاريخ انتهاء صالح.');
+      throw new Error(
+        payload.typ === 'RESET_PIN'
+          ? 'كود إعادة التعيين لا يحتوي على تاريخ انتهاء صالح.'
+          : 'ترخيص المدة المحددة لا يحتوي على تاريخ انتهاء صالح.'
+      );
     }
     if (nowSec > payload.exp) {
       const expDate = new Date(payload.exp * 1000).toISOString().slice(0, 10);
-      throw new Error(`انتهت صلاحية هذا الترخيص بتاريخ (${expDate}).`);
+      throw new Error(
+        payload.typ === 'RESET_PIN'
+          ? `انتهت صلاحية كود إعادة التعيين بتاريخ (${expDate}). اطلب كوداً جديداً من الدعم الفني.`
+          : `انتهت صلاحية هذا الترخيص بتاريخ (${expDate}).`
+      );
     }
   }
 

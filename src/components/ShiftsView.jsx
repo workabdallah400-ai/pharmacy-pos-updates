@@ -209,21 +209,6 @@ export function ShiftsView({ currentShift: propCurrentShift, onUpdateCurrentShif
     setShowCloseModal(true);
   };
 
-  // Direct Drawer Kick
-  const handleKickDrawer = () => {
-    playCashDrawerSound();
-    sqliteService
-      .recordAudit(
-        'DRAWER_OPEN',
-        'shift',
-        String(currentShift?.id || ''),
-        'فتح درج النقدية يدوياً من شاشة الورديات',
-        currentUser?.username || currentUser?.full_name || 'المستخدم'
-      )
-      .catch(() => {});
-    showToast('تم إرسال إشارة فتح درج النقدية للكاشير 💵');
-  };
-
   return (
     <div className="flex-1 flex flex-col h-full bg-[#0B1220] overflow-hidden select-none p-4 space-y-4 font-cairo">
       
@@ -262,15 +247,6 @@ export function ShiftsView({ currentShift: propCurrentShift, onUpdateCurrentShif
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleKickDrawer}
-            className="px-3.5 py-2 rounded-xl bg-[#17233A] hover:bg-[#202E4C] border border-[#23324D] text-teal-300 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer"
-          >
-            <Wallet className="w-4 h-4 text-teal-400" />
-            <span>فتح درج النقدية</span>
-          </button>
-
           {currentShift ? (
             <button
               type="button"

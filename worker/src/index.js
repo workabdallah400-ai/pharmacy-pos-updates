@@ -155,13 +155,23 @@ function pharmacyOf(url, request) {
   );
 }
 
+function constantTimeEquals(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 function tokenOk(request, url, env, pharmacyId) {
   const expected = String(env.REPORT_TOKEN || '').trim();
   const provided = request.headers.get('x-report-token') || url.searchParams.get('token') || '';
-  if (!provided) return false;
+  if (!provided || !expected) return false;
   // The master token (kept on the server only) opens everything.
-  if (expected && provided === expected) return true;
-  return false;
+  return constantTimeEquals(provided, expected);
 }
 
 // Each pharmacy owns its own token. The token is registered once (see
@@ -169,14 +179,38 @@ function tokenOk(request, url, env, pharmacyId) {
 async function pharmacyTokenOk(env, pharmacyId, provided) {
   if (!provided) return false;
   const stored = await env.REPORTS.get(`token:${safeId(pharmacyId)}`);
-  return !!stored && stored === provided;
+  return !!stored && constantTimeEquals(stored, provided);
 }
 
 async function readJson(request, limitBytes = 24 * 1024 * 1024) {
+  const contentLength = Number(request.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > limitBytes) {
+    const err = new Error('Payload too large');
+    err.statusCode = 413;
+    throw err;
+  }
   const text = await request.text();
-  if (text.length > limitBytes) throw new Error('Payload too large');
-  return text ? JSON.parse(text) : {};
+  if (text.length > limitBytes) {
+    const err = new Error('Payload too large');
+    err.statusCode = 413;
+    throw err;
+  }
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch (e) {
+    const err = new Error('Invalid JSON body');
+    err.statusCode = 400;
+    throw err;
+  }
 }
+
+const VALID_POST_PATHS = new Set([
+  '/api/pharmacy/claim',
+  '/api/pharmacy/snapshot',
+  '/api/pharmacy/backfill',
+  '/api/pharmacy/sync',
+  '/sync'
+]);
 
 export default {
   async fetch(request, env, ctx) {
@@ -196,6 +230,9 @@ export default {
     try {
       // --- write endpoints (need the token when one is configured) -------
       if (request.method === 'POST') {
+        if (!VALID_POST_PATHS.has(pathname)) {
+          return json({ ok: false, error: 'Not found' }, 404);
+        }
         const payload = await readJson(request);
 
         // Register this installation: the pharmacy keeps its own token and
@@ -210,7 +247,7 @@ export default {
           }
           const key = `token:${safeId(pharmacyId)}`;
           const existing = await env.REPORTS.get(key);
-          if (existing && existing !== token) {
+          if (existing && !constantTimeEquals(existing, token)) {
             return json({ ok: false, error: 'pharmacyId already in use', conflict: true }, 409);
           }
           if (!existing) {
@@ -264,7 +301,7 @@ export default {
           service: 'pharmacy-reports-worker',
           runtime: 'cloudflare-worker',
           time: new Date().toISOString(),
-          pharmacies: pharmacies.map((p) => p.id)
+          pharmaciesCount: pharmacies.length
         });
       }
 
@@ -324,7 +361,7 @@ export default {
 
       return html(notFoundPage(), 404);
     } catch (err) {
-      return json({ ok: false, error: err.message }, 500);
+      return json({ ok: false, error: err.message }, Number(err?.statusCode) || 500);
     }
   }
 };

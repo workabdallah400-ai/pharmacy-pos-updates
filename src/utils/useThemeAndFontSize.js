@@ -24,6 +24,7 @@ export function useThemeAndFontSize() {
   useEffect(() => {
     try {
       const root = document.documentElement;
+      root.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
       if (theme === 'light') {
         root.classList.add('theme-light');
       } else {

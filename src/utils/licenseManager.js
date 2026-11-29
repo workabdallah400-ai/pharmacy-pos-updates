@@ -124,11 +124,11 @@ export function getMachineId() {
 export async function isLicenseKeyValidForMachine(key, machineId) {
   if (!isLicenseTokenFormat(key)) return false;
   try {
-    await verifyLicenseToken(key.trim(), {
+    const verified = await verifyLicenseToken(key.trim(), {
       machineId: machineId || getMachineId(),
       publicKeys: LICENSE_PUBLIC_KEYS
     });
-    return true;
+    return verified.type === 'LIFETIME' || verified.type === 'TIMED';
   } catch (e) {
     return false;
   }
@@ -142,19 +142,23 @@ export async function isLicenseKeyValidForMachine(key, machineId) {
 export async function checkLicenseStatus() {
   const machineId = getMachineId();
 
-  // 1. Anti-Tamper Clock Check
+  // 1. Anti-Tamper Clock Check (monotonic high-water mark prevents 14-min rollback stepping)
   const nowMs = Date.now();
   let clockTampered = false;
   try {
     const lastRecorded = localStorage.getItem(LAST_TIME_STORAGE_KEY);
+    let highWaterMs = nowMs;
     if (lastRecorded) {
       const lastMs = parseInt(lastRecorded, 10);
-      if (!isNaN(lastMs) && nowMs < lastMs - (15 * 60 * 1000)) {
-        clockTampered = true;
+      if (!isNaN(lastMs)) {
+        if (nowMs < lastMs - (15 * 60 * 1000)) {
+          clockTampered = true;
+        }
+        highWaterMs = Math.max(lastMs, nowMs);
       }
     }
     if (!clockTampered) {
-      localStorage.setItem(LAST_TIME_STORAGE_KEY, String(nowMs));
+      localStorage.setItem(LAST_TIME_STORAGE_KEY, String(highWaterMs));
     }
   } catch (e) {}
 
@@ -176,7 +180,10 @@ export async function checkLicenseStatus() {
     if (saved) localLicense = JSON.parse(saved);
   } catch (e) {}
 
-  const activeStatus = dbLicense?.license_status || localLicense?.license_status || 'UNLICENSED';
+  // REVOKED in either store always takes precedence so a stale DB copy cannot un-revoke
+  const activeStatus = (dbLicense?.license_status === 'REVOKED' || localLicense?.license_status === 'REVOKED')
+    ? 'REVOKED'
+    : (dbLicense?.license_status || localLicense?.license_status || 'UNLICENSED');
   const activeKey = String(dbLicense?.license_key || localLicense?.license_key || '').trim();
   const activatedAt = dbLicense?.activated_at || localLicense?.activated_at || '';
 
@@ -375,12 +382,19 @@ export async function activateLicenseKey(rawKey) {
     };
   }
 
-  // 2. LIFETIME / TIMED token: verify signature + machine binding + expiry.
+  // 2. LIFETIME / TIMED token: verify signature + machine binding + expiry + revokedLids.
+  let revokedLids = new Set();
+  try {
+    const rows = await sqliteService.getRevocations();
+    revokedLids = new Set((rows || []).map((r) => r.lid).filter(Boolean));
+  } catch (e) {}
+
   let verified;
   try {
     verified = await verifyLicenseToken(key, {
       machineId,
-      publicKeys: LICENSE_PUBLIC_KEYS
+      publicKeys: LICENSE_PUBLIC_KEYS,
+      revokedLids
     });
   } catch (err) {
     return { success: false, error: err.message || 'مفتاح التفعيل غير صحيح أو لا يخص هذا الجهاز.' };

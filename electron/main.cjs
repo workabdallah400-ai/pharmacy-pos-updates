@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const backupRestore = require('./backupRestore.cjs');
 const estockBackup = require('./estockBackup.cjs');
+const dbStorage = require('./dbStorage.cjs');
 
 let mainWindow;
 let restoreInProgress = false;
@@ -531,42 +532,16 @@ ipcMain.handle('print:silent', async (event, options = {}) => {
   }
 });
 
-// 2. Cash Drawer Kick IPC Handler
-ipcMain.handle('hardware:kickDrawer', async () => {
-  console.log('Electronic cash drawer kick pulse sent.');
-  return { success: true };
-});
-
 function getDatabasePath() {
   try {
     const userDataDir = app.getPath('userData');
-    const userDbPath = path.join(userDataDir, 'pharmacy_pos.db');
-
-    // If user DB already exists and has valid size (> 1MB), use it
-    if (fs.existsSync(userDbPath) && fs.statSync(userDbPath).size > 1000000) {
-      return userDbPath;
-    }
-
-    // Otherwise, copy seed database to userData
-    const possible = [
+    const seedCandidates = [
       path.join(process.resourcesPath || '', 'pharmacy_pos.db'),
       path.join(__dirname, '../dist/pharmacy_pos.db'),
       path.join(__dirname, '../pharmacy_pos.db'),
       path.join(process.cwd(), 'pharmacy_pos.db')
     ];
-
-    for (const p of possible) {
-      if (fs.existsSync(p) && fs.statSync(p).size > 1000000) {
-        if (!fs.existsSync(userDataDir)) {
-          fs.mkdirSync(userDataDir, { recursive: true });
-        }
-        fs.copyFileSync(p, userDbPath);
-        console.log(`Copied seed DB from ${p} to ${userDbPath}`);
-        return userDbPath;
-      }
-    }
-
-    return userDbPath;
+    return dbStorage.resolveDatabasePath({ userDataDir, seedCandidates });
   } catch (err) {
     console.error('getDatabasePath error:', err);
     return path.join(process.cwd(), 'pharmacy_pos.db');
@@ -653,28 +628,24 @@ let dbWriteSeq = 0;
 let dbWrittenSeq = 0;
 
 function queueDatabaseWrite(buffer) {
+  if (!dbStorage.isValidSqliteBuffer(buffer)) {
+    return Promise.reject(new Error('invalid-sqlite-buffer: refused to overwrite database with invalid or empty data'));
+  }
   const targetPath = getDatabasePath();
-  const dir = path.dirname(targetPath);
   const payload = Buffer.from(buffer);
   const seq = ++dbWriteSeq;
-  const tempPath = `${targetPath}.${seq}.tmp`;
   dbWriteChain = dbWriteChain
     .catch(() => {})
     .then(async () => {
-      try {
-        if (restoreInProgress) throw new Error('restore-in-progress');
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        await fs.promises.writeFile(tempPath, payload);
-        // A synchronous flush may have already written a newer copy.
-        if (seq < dbWrittenSeq) {
-          try { await fs.promises.unlink(tempPath); } catch (e) {}
-          return;
-        }
-        await fs.promises.rename(tempPath, targetPath);
+      if (restoreInProgress) throw new Error('restore-in-progress');
+      const wrote = await dbStorage.writeDatabaseBufferAsync(
+        targetPath,
+        payload,
+        seq,
+        () => restoreInProgress || seq < dbWrittenSeq
+      );
+      if (wrote) {
         dbWrittenSeq = seq;
-      } catch (e) {
-        try { await fs.promises.unlink(tempPath); } catch (e2) {}
-        throw e;
       }
     });
   return dbWriteChain;
@@ -704,10 +675,7 @@ ipcMain.on('db:write-sync', (event, buffer) => {
     }
     const targetPath = getDatabasePath();
     const seq = ++dbWriteSeq;
-    const tempPath = `${targetPath}.sync-${seq}.tmp`;
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.writeFileSync(tempPath, Buffer.from(buffer));
-    fs.renameSync(tempPath, targetPath);
+    dbStorage.writeDatabaseBufferSync(targetPath, buffer, seq);
     dbWrittenSeq = seq;
     event.returnValue = { success: true };
   } catch (e) {
@@ -876,7 +844,10 @@ ipcMain.handle('backup:read-estock-catalog', async (_event, catalogPath) => {
   try {
     const file = path.resolve(String(catalogPath || ''));
     const tempDir = path.resolve(app.getPath('temp'));
-    if (!file.startsWith(tempDir) || !path.basename(file).startsWith('estock-catalog-')) {
+    const rel = path.relative(tempDir, file);
+    const base = path.basename(file);
+    const insideTempDir = Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes(path.sep);
+    if (!insideTempDir || !/^estock-catalog-[a-zA-Z0-9._-]+\.json$/.test(base)) {
       return { ok: false, error: 'مسار كتالوج eStock غير صالح.' };
     }
     if (!fs.existsSync(file)) {
@@ -898,9 +869,10 @@ ipcMain.handle('backup:restore-sqlite', async (event, sourcePath) => {
     }
     const backupDir = path.join(path.dirname(targetPath), 'backups');
 
-    // Finish any queued write first, then lock the file for the restore.
-    await dbWriteChain.catch(() => {});
+    // Lock immediately so no new db:write/db:write-sync can sneak in while
+    // any already-running write drains.
     restoreInProgress = true;
+    await dbWriteChain.catch(() => {});
     if (sender && !sender.isDestroyed()) {
       sender.send('backup:restore-progress', { phase: 'start', copied: 0, total: 0 });
     }

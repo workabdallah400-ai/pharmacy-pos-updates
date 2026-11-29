@@ -130,8 +130,20 @@ export function ProductModal({ isOpen = true, onClose, medicine, medicineToEdit,
     const strips = parseInt(clean, 10) || 1;
     const units = parseInt(formData.units_per_strip, 10) || 1;
     const num = parseFloat(formData.price_box);
-    const stripP = !isNaN(num) && strips > 0 ? (num / strips).toFixed(2) : formData.price_strip;
-    const unitP = !isNaN(num) && strips > 0 && units > 0 ? (num / (strips * units)).toFixed(2) : formData.price_unit;
+    const unitInfo = getUnitDisplayInfo(formData.unit_type);
+    let stripP = formData.price_strip;
+    let unitP = formData.price_unit;
+
+    if (!isNaN(num) && num > 0 && strips > 0) {
+      if (unitInfo.hasMidUnit) {
+        stripP = (num / strips).toFixed(2);
+        unitP = units > 0 ? (num / (strips * units)).toFixed(2) : formData.price_unit;
+      } else {
+        stripP = '';
+        unitP = (num / strips).toFixed(2);
+      }
+    }
+
     setFormData((prev) => ({
       ...prev,
       strips_per_box: strips,

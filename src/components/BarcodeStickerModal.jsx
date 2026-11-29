@@ -1,27 +1,31 @@
 import React from 'react';
-import { X, Printer, Barcode, CheckCircle2 } from 'lucide-react';
+import { X, Printer, Barcode } from 'lucide-react';
 import { getPharmacyName } from '../utils/pharmacyIdentity';
+import { encodeCode128B } from '../utils/code128';
 
 export function BarcodeStickerModal({ isOpen, onClose, medicine, pharmacyName = getPharmacyName() }) {
   if (!isOpen || !medicine) return null;
+
+  const barcodeText = String(medicine.barcode || '').trim();
+  const encoded = encodeCode128B(barcodeText);
 
   const handlePrint = () => {
     window.print();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none">
-      <div className="w-full max-w-sm bg-[#111A2B] border border-[#23324D] rounded-3xl shadow-card-dark overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none print:static print:bg-white print:p-0">
+      <div className="w-full max-w-sm bg-[#111A2B] border border-[#23324D] rounded-3xl shadow-card-dark overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200 print:border-0 print:shadow-none print:bg-white print:max-w-none print:rounded-none">
         
         {/* Header */}
-        <div className="p-4 border-b border-[#23324D] flex items-center justify-between bg-[#17233A]/80">
+        <div className="p-4 border-b border-[#23324D] flex items-center justify-between bg-[#17233A]/80 print:hidden">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-teal-400">
               <Barcode className="w-4 h-4" />
             </div>
             <div>
               <h3 className="font-bold text-white text-sm">استيكر الباركود اللاصق</h3>
-              <p className="text-[10px] text-slate-400">مقاس قياسي 38x25mm لطابعات الباركود</p>
+              <p className="text-[10px] text-slate-400">مقاس قياسي 38x25mm لطابعات الباركود (Code 128)</p>
             </div>
           </div>
           <button
@@ -33,8 +37,8 @@ export function BarcodeStickerModal({ isOpen, onClose, medicine, pharmacyName = 
         </div>
 
         {/* Sticker Preview Box */}
-        <div className="p-6 bg-slate-900/60 flex flex-col items-center justify-center">
-          <div className="w-64 bg-white text-slate-950 p-3 rounded-xl shadow-lg border border-slate-300 text-center font-mono">
+        <div className="p-6 bg-slate-900/60 flex flex-col items-center justify-center print:p-0 print:bg-white">
+          <div data-print-area="true" className="no-invert w-64 bg-white text-slate-950 p-3 rounded-xl shadow-lg border border-slate-300 text-center font-mono print:border-0 print:shadow-none print:rounded-none">
             {/* Pharmacy Name */}
             <div className="text-[10px] font-bold text-slate-700 tracking-tight mb-1 truncate">
               {pharmacyName}
@@ -42,40 +46,47 @@ export function BarcodeStickerModal({ isOpen, onClose, medicine, pharmacyName = 
 
             {/* Medicine Name */}
             <div className="font-black text-xs text-slate-900 leading-tight truncate">
-              {medicine.trade_name_ar}
+              {medicine.trade_name_ar || medicine.trade_name}
             </div>
             <div className="text-[9px] text-slate-500 truncate mb-1">
               {medicine.trade_name}
             </div>
 
-            {/* Simulated Barcode */}
+            {/* Real Scannable ISO/IEC 15417 Code 128B Barcode */}
             <div className="py-1 my-1 border-y border-dashed border-slate-200 flex flex-col items-center">
-              <div className="flex items-center justify-center gap-0.5 h-10 w-full px-2">
-                {[3, 1, 2, 4, 1, 3, 2, 1, 4, 2, 1, 3, 2, 4, 1, 3, 1, 2, 4, 2, 1, 3, 2, 1].map((w, idx) => (
-                  <div
-                    key={idx}
-                    className="h-full bg-slate-950"
-                    style={{ width: `${w * 1.5}px` }}
-                  ></div>
-                ))}
-              </div>
-              <div className="text-[10px] font-bold tracking-widest text-slate-800 mt-0.5">
-                {medicine.barcode}
+              {encoded.bars.length > 0 ? (
+                <svg
+                  className="w-full h-11"
+                  viewBox={`0 0 ${encoded.totalModules} 44`}
+                  preserveAspectRatio="none"
+                  role="img"
+                  aria-label={`Barcode ${encoded.normalizedText}`}
+                >
+                  <rect x="0" y="0" width={encoded.totalModules} height="44" fill="#ffffff" />
+                  {encoded.bars.map((bar, idx) => (
+                    <rect key={idx} x={bar.x} y="2" width={bar.w} height="40" fill="#000000" />
+                  ))}
+                </svg>
+              ) : (
+                <div className="text-[10px] text-rose-600 py-3 font-sans">لا يوجد باركود صالح لهذا الصنف</div>
+              )}
+              <div className="text-[10px] font-bold tracking-widest text-slate-800 mt-0.5" dir="ltr">
+                {barcodeText || '---'}
               </div>
             </div>
 
             {/* Price & Shelf */}
             <div className="flex justify-between items-center text-[10px] font-black pt-1">
-              <span className="text-slate-600 font-sans">الرف: {medicine.shelf}</span>
+              <span className="text-slate-600 font-sans">الرف: {medicine.shelf || '-'}</span>
               <span className="text-emerald-700 font-sans font-bold text-xs" dir="ltr">
-                {medicine.price_box.toFixed(2)} EGP
+                {(Number(medicine.price_box) || 0).toFixed(2)} EGP
               </span>
             </div>
           </div>
         </div>
 
         {/* Modal Actions */}
-        <div className="p-4 border-t border-[#23324D] bg-[#111A2B] flex items-center justify-between gap-3">
+        <div className="p-4 border-t border-[#23324D] bg-[#111A2B] flex items-center justify-between gap-3 print:hidden">
           <button
             type="button"
             onClick={onClose}

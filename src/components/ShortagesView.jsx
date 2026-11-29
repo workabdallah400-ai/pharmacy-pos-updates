@@ -48,6 +48,7 @@ export function ShortagesView({
   // to browse the whole catalogue (e.g. to order a new product for the first time).
   const [trackedMedicineIds, setTrackedMedicineIds] = useState(() => new Set());
   const [showFullCatalog, setShowFullCatalog] = useState(false);
+  const [sqliteShortages, setSqliteShortages] = useState([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,6 +59,17 @@ export function ShortagesView({
       .catch((e) => console.warn('Failed to load tracked medicine ids:', e));
     return () => { cancelled = true; };
   }, []);
+
+  // Query shortages directly from SQLite so 4GB RAM PCs never load 70k+ rows into React state
+  useEffect(() => {
+    let cancelled = false;
+    sqliteService.getShortageMedicines({ includeFullCatalog: showFullCatalog, limit: 2000 })
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setSqliteShortages(rows);
+      })
+      .catch((e) => console.warn('Failed to load shortages from SQLite:', e));
+    return () => { cancelled = true; };
+  }, [showFullCatalog]);
 
   // Selected item IDs for batch actions (Print, WhatsApp, Convert to Purchase)
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -103,19 +115,17 @@ export function ShortagesView({
     setTimeout(() => setToastMessage(''), 3000);
   };
 
-  // Filter the 70k+ catalogue only when the catalogue/filters change. Editing
-  // an order quantity must not rescan every medicine on each keystroke.
+  // Prefer lightweight SQLite shortage rows; fall back to medicines prop if passed in tests
+  const sourceMedicines = sqliteShortages.length > 0 ? sqliteShortages : medicines;
   const shortCatalogItems = useMemo(() => {
-    return medicines.filter((m) => {
+    return (sourceMedicines || []).filter((m) => {
       if (dismissedIds.has(m.id)) return false;
       const stock = effectiveStockBoxes(m);
       const isTracked = stock > 0 || trackedMedicineIds.has(Number(m.id));
       if (!isTracked && !showFullCatalog) return false;
-      // Item is short when the real shelf quantity (boxes + strips + units)
-      // is at or below the reorder level.
       return stock <= reorderLevelOf(m);
     });
-  }, [medicines, dismissedIds, trackedMedicineIds, showFullCatalog]);
+  }, [sourceMedicines, dismissedIds, trackedMedicineIds, showFullCatalog]);
 
   // Determine standard shortages from master medicines catalog
   const catalogShortages = useMemo(() => {

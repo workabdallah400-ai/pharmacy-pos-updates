@@ -32,7 +32,12 @@ export function ConfirmHost() {
   const [request, setRequest] = useState(null);
 
   useEffect(() => {
-    listener = (req) => setRequest(req);
+    listener = (req) => {
+      setRequest((prev) => {
+        if (prev) prev.resolve(false);
+        return req;
+      });
+    };
     return () => { listener = null; };
   }, []);
 
@@ -47,7 +52,6 @@ export function ConfirmHost() {
     if (!request) return;
     const onKey = (e) => {
       if (e.key === 'Escape') settle(false);
-      if (e.key === 'Enter') settle(true);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

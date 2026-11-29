@@ -79,6 +79,8 @@ export function NewPurchaseModal({
   const [expiry, setExpiry] = useState('');
 
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [showAddNewProductModal, setShowAddNewProductModal] = useState(false);
 
   const barcodeInputRef = useRef(null);
@@ -344,6 +346,8 @@ export function NewPurchaseModal({
 
   // Confirm Invoice
   const handleConfirmInvoice = async () => {
+    if (submittingRef.current || isSubmitting) return;
+
     if (items.length === 0) {
       setError('يرجى إضافة صنف واحد على الأقل داخل الفاتورة');
       return;
@@ -405,54 +409,59 @@ export function NewPurchaseModal({
       return;
     }
 
-    // Ensure supplier exists in DB
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setError('');
+
     try {
+      // Ensure supplier exists in DB
       const ensured = await sqliteService.ensureSupplier(supName);
       if (ensured) {
         supId = ensured.id;
         supName = ensured.name;
       }
-    } catch (e) {}
 
-    let currentShiftId = '';
-    try {
-      const activeShiftStr = localStorage.getItem('PHARMACY_ACTIVE_SHIFT');
-      if (activeShiftStr) {
-        const parsed = JSON.parse(activeShiftStr);
-        if (parsed?.id) currentShiftId = parsed.id;
-      }
-    } catch (e) {}
+      let currentShiftId = '';
+      try {
+        const activeShiftStr = localStorage.getItem('PHARMACY_ACTIVE_SHIFT');
+        if (activeShiftStr) {
+          const parsed = JSON.parse(activeShiftStr);
+          if (parsed?.id) currentShiftId = parsed.id;
+        }
+      } catch (e) {}
 
-    const now = new Date();
-    const invoiceCode = `PUR-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getTime()).slice(-6)}`;
-    // The operator-selected paper-invoice date must be what the app stores;
-    // previously it was entered and then silently replaced with "now".
-    const invoiceDateTime = `${invoiceDate}T${now.toTimeString().slice(0, 8)}`;
+      const now = new Date();
+      const invoiceCode = `PUR-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getTime()).slice(-6)}`;
+      // The operator-selected paper-invoice date must be what the app stores;
+      // previously it was entered and then silently replaced with "now".
+      const invoiceDateTime = `${invoiceDate}T${now.toTimeString().slice(0, 8)}`;
 
-    const completedInvoice = {
-      id: invoiceCode,
-      shift_id: currentShiftId,
-      invoice_code: invoiceCode,
-      supplier_invoice_no: enteredInvoiceNo,
-      supplier_id: supId || Date.now(),
-      supplier_name: supName,
-      date: invoiceDate,
-      date_time: invoiceDateTime,
-      payment_method: paymentMethod,
-      payment_status: paymentMethod === 'نقدي' ? 'تم السداد' : 'مستحق السداد',
-      items_count: items.length,
-      total_retail: parseFloat(totalRetail.toFixed(2)),
-      total_discount: parseFloat(totalDiscount.toFixed(2)),
-      net_total: parseFloat(netTotal.toFixed(2)),
-      avg_discount_pct: parseFloat(avgDiscount.toFixed(1)),
-      items: [...items]
-    };
+      const completedInvoice = {
+        id: invoiceCode,
+        shift_id: currentShiftId,
+        invoice_code: invoiceCode,
+        supplier_invoice_no: enteredInvoiceNo,
+        supplier_id: supId || null,
+        supplier_name: supName,
+        date: invoiceDate,
+        date_time: invoiceDateTime,
+        payment_method: paymentMethod,
+        payment_status: paymentMethod === 'نقدي' ? 'تم السداد' : 'مستحق السداد',
+        items_count: items.length,
+        total_retail: parseFloat(totalRetail.toFixed(2)),
+        total_discount: parseFloat(totalDiscount.toFixed(2)),
+        net_total: parseFloat(netTotal.toFixed(2)),
+        avg_discount_pct: parseFloat(avgDiscount.toFixed(1)),
+        items: [...items]
+      };
 
-    try {
       await onSavePurchase(completedInvoice);
       onClose();
     } catch (e) {
-      setError(`تعذر حفظ الفاتورة: ${e.message || 'خطأ غير معروف'}`);
+      setError(`تعذر حفظ الفاتورة: ${e?.message || 'خطأ غير معروف'}`);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -1045,15 +1054,15 @@ export function NewPurchaseModal({
             <button
               type="button"
               onClick={handleConfirmInvoice}
-              disabled={items.length === 0}
+              disabled={items.length === 0 || isSubmitting}
               className={`flex-1 py-3 rounded-2xl font-black text-sm flex items-center justify-center gap-2 transition-all ${
-                items.length > 0
+                items.length > 0 && !isSubmitting
                   ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-glow-teal cursor-pointer active:scale-[0.99]'
                   : 'bg-slate-800 text-slate-600 cursor-not-allowed border border-transparent'
               }`}
             >
               <CheckCircle2 className="w-5 h-5" />
-              <span>اعتماد الفاتورة وتوريد المخزون فورياً ({items.length} صنف)</span>
+              <span>{isSubmitting ? 'جاري اعتماد الفاتورة وتوريد المخزون...' : `اعتماد الفاتورة وتوريد المخزون فورياً (${items.length} صنف)`}</span>
             </button>
           </div>
         </div>

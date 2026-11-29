@@ -67,6 +67,7 @@ function createReader(fd, fileSize) {
   return {
     readAt(offset, length) {
       if (offset < 0 || length <= 0 || offset >= fileSize) return Buffer.alloc(0);
+      const want = Math.min(length, fileSize - offset);
       const start = Math.floor(offset / BLOCK_SIZE) * BLOCK_SIZE;
       if (start !== cachedStart) {
         cachedStart = start;
@@ -74,7 +75,30 @@ function createReader(fd, fileSize) {
       }
       const rel = offset - start;
       if (rel >= cached.length) return Buffer.alloc(0);
-      return cached.subarray(rel, Math.min(cached.length, rel + length));
+
+      // Fast path: entire requested slice lies inside the currently cached 8 MB block
+      if (rel + want <= cached.length) {
+        return cached.subarray(rel, rel + want);
+      }
+
+      // Cross-boundary path: stitch bytes seamlessly across 8 MB block boundaries
+      const out = Buffer.allocUnsafe(want);
+      let written = 0;
+      let cursor = offset;
+      while (written < want) {
+        const blkStart = Math.floor(cursor / BLOCK_SIZE) * BLOCK_SIZE;
+        if (blkStart !== cachedStart) {
+          cachedStart = blkStart;
+          cached = readBlock(blkStart);
+        }
+        const blkRel = cursor - blkStart;
+        if (blkRel >= cached.length) break;
+        const take = Math.min(want - written, cached.length - blkRel);
+        cached.copy(out, written, blkRel, blkRel + take);
+        written += take;
+        cursor += take;
+      }
+      return written === want ? out : out.subarray(0, written);
     }
   };
 }

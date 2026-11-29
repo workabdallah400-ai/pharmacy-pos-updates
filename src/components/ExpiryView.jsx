@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Hourglass,
   AlertOctagon,
@@ -32,6 +32,7 @@ export function ExpiryView({
   onDeductMedicineStock // optional callback
 }) {
   const [batches, setBatches] = useState([]);
+  const isMutatingRef = useRef(false);
 
   // Load real batches from received purchase invoices
   useEffect(() => {
@@ -259,8 +260,10 @@ export function ExpiryView({
     playBarcodeBeep();
   };
 
-  // Convert Selected to Supplier Return Note (تحويل إلى مرتجع مورد)
+  // Convert Selected to Supplier Return Note (تحويل إلى مرتجع مورد - مقسّم لكل مورد على حدة)
   const handleConvertToSupplierReturn = async () => {
+    if (isMutatingRef.current) return;
+
     const targetBatches =
       selectedBatchIds.size > 0
         ? batches.filter((b) => selectedBatchIds.has(b.id))
@@ -271,64 +274,84 @@ export function ExpiryView({
       return;
     }
 
-    const totalReturnAmount = targetBatches.reduce((sum, b) => {
-      const cost = (b.cost_box || b.price_box * 0.75) * (b.quantity_boxes || 0);
-      return sum + cost;
-    }, 0);
+    // Group batches by supplier so each distributor only gets credited for their own batches
+    const bySupplier = new Map();
+    for (const b of targetBatches) {
+      const supName = String(b.supplier_name || '').trim() || 'شركة التوزيع';
+      const costBox = Number(b.cost_box) || ((Number(b.price_box) || 0) * 0.75);
+      const amount = Math.round(costBox * (Number(b.quantity_boxes) || 0) * 100) / 100;
+      const entry = bySupplier.get(supName) || { batches: [], amount: 0 };
+      entry.batches.push(b);
+      entry.amount = Math.round((entry.amount + amount) * 100) / 100;
+      bySupplier.set(supName, entry);
+    }
 
-    const supName = targetBatches[0]?.supplier_name || 'شركة التوزيع';
+    const totalReturnAmount = Math.round(
+      Array.from(bySupplier.values()).reduce((s, e) => s + e.amount, 0) * 100
+    ) / 100;
+    const supplierSummary = Array.from(bySupplier.entries())
+      .map(([name, e]) => `${name}: ${e.amount.toFixed(2)} ج.م`)
+      .join(' | ');
 
-    const confirm = await confirmDialog({
-      title: 'تحويل تشغيلات كمرتجع للمورد',
-      message: `تأكيد تحويل (${targetBatches.length}) تشغيلة بإجمالي قيمة (${totalReturnAmount.toFixed(
-        2
-      )} ج.م) كمرتجع رسمي لـ [${supName}] وخصمها من المديونية؟`,
-      confirmLabel: 'تحويل كمرتجع',
-      danger: true
-    });
-    if (!confirm) return;
-
-    // Remove returned batches from active inventory (and from persisted purchase items)
-    const returnedIds = new Set(targetBatches.map((b) => b.id));
-    const manualTargets = targetBatches.filter((b) => b.is_manual || String(b.id).startsWith('MED-'));
-    const purchaseTargets = targetBatches.filter((b) => !(b.is_manual || String(b.id).startsWith('MED-')));
+    isMutatingRef.current = true;
     try {
-      await Promise.all(purchaseTargets.map((b) => sqliteService.deletePurchaseItem(b.id)));
-      await Promise.all(manualTargets.map((b) => sqliteService.clearMedicineStockAndExpiry(b.medicine_id)));
-    } catch (e) {
-      console.warn('Failed to delete returned batches:', e);
-      showToast('تعذر حذف بعض التشغيلات المرتجعة من قاعدة البيانات');
-    }
-
-    if (onDeductMedicineStock) {
-      targetBatches.forEach((b) => {
-        onDeductMedicineStock(b.medicine_id, b.quantity_boxes);
+      const confirm = await confirmDialog({
+        title: 'تحويل تشغيلات كمرتجع للموردين',
+        message: `تأكيد تحويل (${targetBatches.length}) تشغيلة بإجمالي قيمة (${totalReturnAmount.toFixed(
+          2
+        )} ج.م) كمرتجع رسمي وخصمها من مديونية الموردين؟\n${supplierSummary}`,
+        confirmLabel: 'تحويل كمرتجع',
+        danger: true
       });
+      if (!confirm) return;
+
+      // Remove returned batches from active inventory (abort entirely if SQLite deletion fails!)
+      const returnedIds = new Set(targetBatches.map((b) => b.id));
+      const manualTargets = targetBatches.filter((b) => b.is_manual || String(b.id).startsWith('MED-'));
+      const purchaseTargets = targetBatches.filter((b) => !(b.is_manual || String(b.id).startsWith('MED-')));
+      try {
+        await Promise.all(purchaseTargets.map((b) => sqliteService.deletePurchaseItem(b.id)));
+        await Promise.all(manualTargets.map((b) => sqliteService.clearMedicineStockAndExpiry(b.medicine_id)));
+      } catch (e) {
+        console.warn('Failed to delete returned batches:', e);
+        showToast(`تعذر حذف التشغيلات المرتجعة من قاعدة البيانات: ${e?.message || ''}`.trim());
+        return;
+      }
+
+      if (onDeductMedicineStock) {
+        purchaseTargets.forEach((b) => {
+          onDeductMedicineStock(b.medicine_id, b.quantity_boxes);
+        });
+      }
+
+      setBatches((prev) => prev.filter((b) => !returnedIds.has(b.id)));
+      setSelectedBatchIds(new Set());
+
+      for (const [supName, entry] of bySupplier.entries()) {
+        try {
+          await sqliteService.recordSupplierReturn({
+            supplierName: supName,
+            amount: entry.amount,
+            itemsCount: entry.batches.length,
+            kind: 'SUPPLIER_RETURN',
+            details: entry.batches
+              .map((b) => `${b.trade_name_ar || b.trade_name || ''} (${b.batch_no || ''}) × ${b.quantity_boxes || 0}`)
+              .join('، ')
+          });
+        } catch (e) {
+          console.warn('Failed to record supplier return in audit:', e);
+        }
+
+        if (onReturnToSupplier) {
+          onReturnToSupplier(supName, entry.amount);
+        }
+      }
+
+      playCashDrawerSound();
+      showToast(`تم تحويل المرتجع وقيد خصم ${totalReturnAmount.toFixed(2)} ج.م على (${bySupplier.size}) مورد بنجاح! 🚚`);
+    } finally {
+      isMutatingRef.current = false;
     }
-
-    setBatches((prev) => prev.filter((b) => !returnedIds.has(b.id)));
-    setSelectedBatchIds(new Set());
-
-    try {
-      await sqliteService.recordSupplierReturn({
-        supplierName: supName,
-        amount: totalReturnAmount,
-        itemsCount: targetBatches.length,
-        kind: 'SUPPLIER_RETURN',
-        details: targetBatches
-          .map((b) => `${b.trade_name_ar || b.trade_name || ''} (${b.batch_no || ''}) × ${b.quantity_boxes || 0}`)
-          .join('، ')
-      });
-    } catch (e) {
-      console.warn('Failed to record supplier return in audit:', e);
-    }
-
-    if (onReturnToSupplier) {
-      onReturnToSupplier(supName, totalReturnAmount);
-    }
-
-    playCashDrawerSound();
-    showToast(`تم تحويل المرتجع وقيد خصم ${totalReturnAmount.toFixed(2)} ج.م بنجاح! 🚚`);
   };
 
   return (

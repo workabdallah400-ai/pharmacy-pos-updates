@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Search,
@@ -49,6 +49,15 @@ export function ReturnInvoiceModal({
   const [refundQuantities, setRefundQuantities] = useState({});
   const [refundReason, setRefundReason] = useState('طلب العميل (استرجاع)');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const selectSeqRef = useRef(0);
+  const postRefundTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (postRefundTimerRef.current) clearTimeout(postRefundTimerRef.current);
+    };
+  }, []);
 
   // Search Invoices according to Date/Time and Query
   const fetchInvoices = async () => {
@@ -101,23 +110,23 @@ export function ReturnInvoiceModal({
 
   // When an invoice is clicked to inspect/refund
   const handleSelectInvoice = async (inv) => {
+    const seq = ++selectSeqRef.current;
     setSelectedInvoice(inv);
     setError('');
     try {
-      const [items, allRefunds] = await Promise.all([
+      const [items, relatedRefunds] = await Promise.all([
         sqliteService.getInvoiceItems(inv.id),
-        sqliteService.getAllRefunds(300)
+        sqliteService.getInvoiceRefunds(inv.id)
       ]);
+      if (seq !== selectSeqRef.current) return;
       setInvoiceItems(items || []);
 
-      const relatedRefunds = (allRefunds || []).filter(
-        (r) => String(r.invoice_id) === String(inv.id)
-      );
-      setExistingRefunds(relatedRefunds);
+      const safeRefunds = Array.isArray(relatedRefunds) ? relatedRefunds : [];
+      setExistingRefunds(safeRefunds);
 
       // Pre-calculate remaining quantities per item
       const previouslyRefundedMap = new Map();
-      for (const ref of relatedRefunds) {
+      for (const ref of safeRefunds) {
         let parsed = [];
         try { parsed = JSON.parse(ref.items_json || '[]'); } catch (e) {}
         for (const pi of parsed) {
@@ -206,25 +215,28 @@ export function ReturnInvoiceModal({
 
   // Process Refund Submission
   const handleExecuteRefund = async () => {
+    if (submittingRef.current || isSubmitting) return;
     if (!selectedInvoice) return;
     if (itemsToSubmit.length === 0 || effectiveRefundAmount <= 0) {
       setError('يرجى تحديد كمية صنف واحد على الأقل لإرجاعه.');
       return;
     }
 
-    if (!(await confirmDialog({
-      title: 'تأكيد استرجاع الأصناف',
-      message: `تأكيد استرجاع (${itemsToSubmit.length}) صنف بقيمة صافية (${effectiveRefundAmount.toFixed(2)} ج.م) ورد الأصناف للمخزن؟`,
-      confirmLabel: 'استرجاع الأصناف',
-      danger: true
-    }))) {
-      return;
-    }
-
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError('');
 
+    let keptLockedForToast = false;
     try {
+      if (!(await confirmDialog({
+        title: 'تأكيد استرجاع الأصناف',
+        message: `تأكيد استرجاع (${itemsToSubmit.length}) صنف بقيمة صافية (${effectiveRefundAmount.toFixed(2)} ج.م) ورد الأصناف للمخزن؟`,
+        confirmLabel: 'استرجاع الأصناف',
+        danger: true
+      }))) {
+        return;
+      }
+
       const res = await sqliteService.refundInvoice({
         invoice_id: selectedInvoice.id,
         items: itemsToSubmit,
@@ -238,17 +250,28 @@ export function ReturnInvoiceModal({
         if (typeof onRefundCompleted === 'function') {
           await onRefundCompleted(itemsToSubmit.map((it) => it.medicine_id));
         }
-        setTimeout(() => {
+        // Keep submitting locked until the invoice selection resets so double-clicking
+        // during the toast window can never trigger a duplicate refund.
+        keptLockedForToast = true;
+        if (postRefundTimerRef.current) clearTimeout(postRefundTimerRef.current);
+        postRefundTimerRef.current = setTimeout(() => {
+          postRefundTimerRef.current = null;
           setSelectedInvoice(null);
+          setRefundQuantities({});
           fetchInvoices();
           setToastMessage('');
+          submittingRef.current = false;
+          setIsSubmitting(false);
         }, 1200);
       }
     } catch (err) {
       console.error('Refund execution error:', err);
       setError(err?.message || 'حدث خطأ أثناء تسجيل المرتجع.');
     } finally {
-      setIsSubmitting(false);
+      if (!keptLockedForToast) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 

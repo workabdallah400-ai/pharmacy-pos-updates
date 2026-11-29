@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, DollarSign, Printer, CheckCircle2, AlertCircle, CreditCard, Wallet, Smartphone, Sparkles } from 'lucide-react';
 import { playCashDrawerSound } from '../utils/sound';
 import { decimalInput } from '../utils/inputGuards';
@@ -17,10 +17,26 @@ export function PaymentReceiptModal({
   const [showThermalPreview, setShowThermalPreview] = useState(false);
   const [createdReceipt, setCreatedReceipt] = useState(null);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+
+  // Reset modal state whenever opened or switched to another customer
+  useEffect(() => {
+    if (isOpen) {
+      setAmount('');
+      setPaymentMethod('كاش');
+      setNotes('');
+      setShowThermalPreview(false);
+      setCreatedReceipt(null);
+      setError('');
+      setIsSubmitting(false);
+      submittingRef.current = false;
+    }
+  }, [isOpen, customer?.id]);
 
   if (!isOpen || !customer) return null;
 
-  const currentDebt = customer.balance || 0;
+  const currentDebt = Number(customer.balance) || 0;
   const parsedAmount = parseFloat(amount) || 0;
   const remainingAfterPayment = Math.max(0, currentDebt - parsedAmount);
 
@@ -29,8 +45,9 @@ export function PaymentReceiptModal({
     setError('');
   };
 
-  const handleConfirmPayment = (e) => {
+  const handleConfirmPayment = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
     if (currentDebt <= 0) {
       setError('لا توجد مديونية مستحقة على هذا العميل.');
       return;
@@ -39,7 +56,7 @@ export function PaymentReceiptModal({
       setError('يرجى إدخال مبلغ صحيح للتحصيل أكبر من صفر.');
       return;
     }
-    if (parsedAmount > currentDebt) {
+    if (parsedAmount > currentDebt + 0.009) {
       setError(`المبلغ المدخل (${parsedAmount.toFixed(2)} ج.م) يتجاوز إجمالي المديونية المستحقة (${currentDebt.toFixed(2)} ج.م).`);
       return;
     }
@@ -69,14 +86,22 @@ export function PaymentReceiptModal({
       notes: notes.trim()
     };
 
-    setCreatedReceipt(receiptData);
-    setShowThermalPreview(true);
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setError('');
 
-    // Play cash drawer sound
-    playCashDrawerSound();
-
-    // Trigger update in master customer list
-    onCollectPayment(customer.id, parsedAmount, receiptData);
+    try {
+      // Wait for SQLite persistence BEFORE printing receipt or playing cash sound
+      await onCollectPayment(customer.id, parsedAmount, receiptData);
+      setCreatedReceipt(receiptData);
+      setShowThermalPreview(true);
+      playCashDrawerSound();
+    } catch (err) {
+      setError(err?.message || 'تعذر تسجيل الدفعة في قاعدة البيانات.');
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const handlePrintReceipt = () => {
@@ -84,11 +109,11 @@ export function PaymentReceiptModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn font-cairo">
-      <div className="bg-[#111A2B] border border-[#23324D] rounded-2xl w-full max-w-lg shadow-2xl flex flex-col overflow-hidden max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn font-cairo print:static print:bg-white print:p-0">
+      <div className="bg-[#111A2B] border border-[#23324D] rounded-2xl w-full max-w-lg shadow-2xl flex flex-col overflow-hidden max-h-[92vh] print:border-0 print:shadow-none print:bg-white print:max-h-none print:overflow-visible">
         
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#23324D] bg-[#17233A]/70">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#23324D] bg-[#17233A]/70 print:hidden">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center">
               <DollarSign className="w-5 h-5" />
@@ -352,7 +377,7 @@ export function PaymentReceiptModal({
             </div>
 
             {/* Print & Close Actions */}
-            <div className="flex items-center gap-3 pt-2">
+            <div className="flex items-center gap-3 pt-2 print:hidden">
               <button
                 type="button"
                 onClick={handlePrintReceipt}

@@ -13,7 +13,6 @@ export const DEFAULT_SETTINGS = {
 
   // 2. Hardware & Printer Settings
   paperSize: '80mm', // '80mm' or '58mm'
-  enableCashDrawerKick: true,
   enableBarcodeBeep: true,
   enableSilentPrint: false,
   showCashierNameOnReceipt: true,
@@ -35,23 +34,19 @@ export const DEFAULT_SETTINGS = {
   preventInvoiceDeleteByCashier: true,
   preventPriceChangeByCashier: true,
 
-  // 6. Cloud Sync
-  enableCloudSync: true,
+  // 6. Cloud Sync & Online Services (OFF by default — 100% offline-first)
+  enableCloudSync: false,
   syncEndpoint: '',
   reportBaseUrl: '',
-  // Permanent public host (Cloudflare Worker) — the shift QR code uses it
-  // unless another address is configured explicitly.
+  // Permanent public host (Cloudflare Worker) — used ONLY when the pharmacy
+  // explicitly opts into online cloud sync in Settings.
   permanentReportUrl: 'https://pharmacy-reports.pharmacypos-eg.workers.dev',
-  reportToken: '', // generated per installation on first run
-  autoCheckUpdates: true,
+  reportToken: '', // generated per installation when cloud sync is enabled
+  autoCheckUpdates: false,
   updateFeedUrl: '',
-  // Use the free Cloudflare quick-tunnel URL in the shift QR code.
-  // On by default: the quick tunnel needs no account and makes the printed
-  // QR code openable from any phone, anywhere.
-  useCloudflareTunnel: true,
-  // Open the public tunnel automatically when the app starts (so the printed
-  // QR code always points to a live address).
-  autoStartTunnel: true,
+  // Optional Cloudflare quick-tunnel (OFF by default — opt-in for online pharmacies)
+  useCloudflareTunnel: false,
+  autoStartTunnel: false,
   cloudPharmacyId: 'PH-EGYP-9102',
   cloudPortalUrl: 'https://pharmacy-monitor.app/portal?id=PH-EGYP-9102'
 };

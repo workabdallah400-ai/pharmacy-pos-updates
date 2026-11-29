@@ -157,6 +157,48 @@ export function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, 
 }
 
 /**
+ * Issues a time-limited, machine-bound, one-time Ed25519 password reset token (`RESET_PIN`).
+ * Sent by the developer (e.g. via WhatsApp) so a locked-out pharmacy owner can reset their
+ * password 100% offline. Expires automatically (default 24h) and cannot be replayed.
+ */
+export function issuePasswordResetToken(privateKey, { mid, hours = 24, kid = CURRENT_KID, log = true } = {}) {
+  const machineId = normalizeMachineId(mid);
+  if (!isValidMachineId(machineId)) {
+    throw new Error(`كود الجهاز غير صالح: ${machineId} — الصيغة الصحيحة: EGYP-XXXX-YYYY-ZZZZ`);
+  }
+
+  const parsedHours = Number(hours);
+  const safeHours = Number.isFinite(parsedHours) ? Math.max(1, Math.min(72, Math.floor(parsedHours))) : 24;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = nowSec + safeHours * 3600;
+
+  const payload = {
+    kid: String(kid),
+    lid: crypto.randomUUID(),
+    mid: machineId,
+    typ: 'RESET_PIN',
+    iat: nowSec,
+    exp
+  };
+
+  const { token } = signPayload(privateKey, payload);
+
+  if (log) {
+    appendIssuedLog({
+      issuedAt: new Date().toISOString(),
+      mid: machineId,
+      typ: 'RESET_PIN',
+      lid: payload.lid,
+      kid: payload.kid,
+      exp,
+      expDate: new Date(exp * 1000).toISOString()
+    });
+  }
+
+  return { token, payload, expiresAt: new Date(exp * 1000).toISOString(), hours: safeHours };
+}
+
+/**
  * Creates a signed REVOKE token and records the revocation locally so that
  * the next `npm run license:revocations` bundles it into the app.
  */
@@ -233,32 +275,49 @@ export function readIssuedLog() {
 /* Revocation store                                                    */
 /* ------------------------------------------------------------------ */
 
-export function readRevocationStore() {
+function readRawRevocationEntries() {
   try {
     if (!fs.existsSync(REVOCATION_STORE_PATH)) return {};
     const parsed = JSON.parse(fs.readFileSync(REVOCATION_STORE_PATH, 'utf8'));
-    if (Array.isArray(parsed)) {
-      return mergeRevocations(Object.fromEntries(
-        parsed
-          .filter((row) => row && row.mid)
-          .map((row) => [normalizeMachineId(row.mid), row])
-      ));
+    const map = {};
+    const items = Array.isArray(parsed) ? parsed : Object.values(parsed || {});
+    for (const row of items) {
+      if (!row || !row.mid) continue;
+      const key = canonicalMid(row.mid);
+      if (key) map[key] = row;
     }
-    return mergeRevocations(parsed);
+    return map;
   } catch (e) {
     return {};
   }
 }
 
+export function readRevocationStore() {
+  const raw = readRawRevocationEntries();
+  const active = {};
+  for (const [key, row] of Object.entries(raw)) {
+    if (row.cleared) continue;
+    active[key] = row;
+  }
+  return mergeRevocations(active);
+}
+
 /** Revocations issued through the CLI before the store existed live in the issued log. */
 export function revocationsFromIssuedLog() {
   const map = {};
+  const rawStore = readRawRevocationEntries();
   for (const row of readIssuedLog()) {
     if (String(row.typ || '').toUpperCase() !== 'REVOKE' || !row.mid) continue;
     // Entries written by the automated tests must never cancel a real machine.
     if (/^TEST/i.test(String(row.reason || '').trim())) continue;
     const seconds = Number.isFinite(Date.parse(row.issuedAt)) ? Math.floor(Date.parse(row.issuedAt) / 1000) : 0;
     const mid = normalizeMachineId(row.mid);
+    const key = canonicalMid(mid);
+    const storeRec = rawStore[key];
+    // Respect cleared tombstones created by removeRevocation()
+    if (storeRec && storeRec.cleared && Number(storeRec.clearedAt || 0) >= seconds) {
+      continue;
+    }
     const existing = map[mid];
     if (!existing || Number(existing.iat || 0) < seconds) {
       map[mid] = {
@@ -283,10 +342,10 @@ export function upsertRevocation(entry) {
   const mid = normalizeMachineId(entry && entry.mid);
   if (!mid) throw new Error('كود الجهاز مطلوب لتسجيل الإلغاء.');
   const key = canonicalMid(mid);
-  const current = readRevocationStore();
+  const current = readRawRevocationEntries();
   const iat = Number(entry.iat || 0);
   const existing = current[key];
-  if (existing && Number(existing.iat || 0) > iat) return existing;
+  if (existing && !existing.cleared && Number(existing.iat || 0) > iat) return existing;
 
   const record = {
     mid,
@@ -299,17 +358,28 @@ export function upsertRevocation(entry) {
   ensurePrivateDir();
   fs.writeFileSync(
     REVOCATION_STORE_PATH,
-    JSON.stringify(Object.values(current).sort((a, b) => Number(b.iat) - Number(a.iat)), null, 2),
+    JSON.stringify(Object.values(current).sort((a, b) => Number(b.iat || 0) - Number(a.iat || 0)), null, 2),
     'utf8'
   );
   return record;
 }
 
 export function removeRevocation(mid) {
-  const key = canonicalMid(mid);
-  const current = readRevocationStore();
-  if (!current[key]) return false;
-  delete current[key];
+  const normalized = normalizeMachineId(mid);
+  const key = canonicalMid(normalized);
+  const current = readRawRevocationEntries();
+  const fromLog = revocationsFromIssuedLog();
+  const inLog = Object.values(fromLog).some((r) => canonicalMid(r.mid) === key);
+  const inStore = Boolean(current[key] && !current[key].cleared);
+  if (!inStore && !inLog) return false;
+
+  // Record a cleared tombstone so older REVOKE rows in issued-licenses.log do not resurrect
+  current[key] = {
+    mid: normalized,
+    cleared: true,
+    clearedAt: Math.floor(Date.now() / 1000),
+    iat: 0
+  };
   ensurePrivateDir();
   fs.writeFileSync(
     REVOCATION_STORE_PATH,
@@ -328,7 +398,7 @@ export function renderRevocationsModule(list) {
   const body = rows.map((row) => {
     const mid = normalizeMachineId(row.mid);
     const key = canonicalMid(row.mid);
-    return `  '${key}': { mid: '${mid}', lid: ${JSON.stringify(row.lid || '')}, ` +
+    return `  ${JSON.stringify(key)}: { mid: ${JSON.stringify(mid)}, lid: ${JSON.stringify(row.lid || '')}, ` +
       `reason: ${JSON.stringify(row.reason || '')}, iat: ${Number(row.iat || 0)} }`;
   }).join(',\n');
 

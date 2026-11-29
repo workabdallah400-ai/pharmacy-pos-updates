@@ -130,7 +130,18 @@ export function ProductsView({ currentUser, medicines = [], onSaveMedicine, onDe
   const totalPages = Math.max(1, Math.ceil((sqliteTotal || 0) / itemsPerPage));
   const displayMedicines = sqliteItems;
 
-  // Distinct Categories List
+  // Distinct Categories List (queried directly from SQLite — zero 70k RAM array needed)
+  const [dbCategories, setDbCategories] = useState([]);
+  useEffect(() => {
+    let active = true;
+    sqliteService.getDistinctCategories()
+      .then((cats) => {
+        if (active && Array.isArray(cats) && cats.length > 0) setDbCategories(cats);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   const categoriesList = useMemo(() => {
     const defaultCats = [
       'مسكنات وخافض حرارة',
@@ -142,12 +153,13 @@ export function ProductsView({ currentUser, medicines = [], onSaveMedicine, onDe
       'أدوية الحساسية والجهاز التنفسي',
       'مستحضرات جلدية ومراهم'
     ];
+    if (dbCategories.length > 0) return dbCategories;
     if (Array.isArray(medicines) && medicines.length > 0) {
       const set = new Set(medicines.map((m) => m?.category).filter(Boolean));
       return Array.from(set);
     }
     return defaultCats;
-  }, [medicines]);
+  }, [dbCategories, medicines]);
 
   // Export to CSV
   const handleExportCSV = () => {

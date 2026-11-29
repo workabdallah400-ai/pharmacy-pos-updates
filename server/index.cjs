@@ -93,7 +93,18 @@ function storePath(dataDir, pharmacyId) {
   return path.join(dataDir, `${safeId(pharmacyId)}.json`);
 }
 
-function loadStore(dataDir, pharmacyId) {
+function timingSafeEqualStr(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function redactUrlForLog(rawUrl) {
+  return String(rawUrl || '').replace(/([?&]token=)[^&]*/gi, '$1***');
+}
+
+function loadStore(dataDir, pharmacyId, { throwOnReadError = false } = {}) {
   ensureDir(dataDir);
   const file = storePath(dataDir, pharmacyId);
   try {
@@ -105,6 +116,11 @@ function loadStore(dataDir, pharmacyId) {
       }
     }
   } catch (e) {
+    if (throwOnReadError) {
+      const err = new Error(`Could not read existing store safely: ${e.message}`);
+      err.statusCode = 503;
+      throw err;
+    }
     console.warn('Could not read store, starting a fresh one:', e.message);
   }
   return { pharmacyId, name: '', operations: [], snapshot: emptySnapshot(), updatedAt: null };
@@ -112,7 +128,7 @@ function loadStore(dataDir, pharmacyId) {
 
 
 function mergeSnapshot(dataDir, pharmacyId, snapshot, pharmacyName) {
-  const store = loadStore(dataDir, pharmacyId);
+  const store = loadStore(dataDir, pharmacyId, { throwOnReadError: true });
   if (pharmacyName) store.name = String(pharmacyName);
   store.snapshot = {
     shifts: Array.isArray(snapshot.shifts) ? snapshot.shifts : [],
@@ -139,13 +155,18 @@ function saveStore(dataDir, pharmacyId, store) {
   ensureDir(dataDir);
   store.updatedAt = new Date().toISOString();
   const file = storePath(dataDir, pharmacyId);
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(store));
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(store));
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+    throw e;
+  }
 }
 
 function appendOperations(dataDir, pharmacyId, operations, pharmacyName) {
-  const store = loadStore(dataDir, pharmacyId);
+  const store = loadStore(dataDir, pharmacyId, { throwOnReadError: true });
   if (pharmacyName) store.name = String(pharmacyName);
   const seen = new Set(
     store.operations.map((op) => `${op.entityType}|${op.entityId}|${op.action}|${op.createdAt}`)
@@ -165,25 +186,40 @@ function appendOperations(dataDir, pharmacyId, operations, pharmacyName) {
 
 function parseBody(req, limit = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks = [];
     let size = 0;
+    let settled = false;
     req.on('data', (chunk) => {
-      size += chunk.length;
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
       if (size > limit) {
-        reject(new Error('Payload too large'));
+        settled = true;
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        reject(err);
         req.destroy();
         return;
       }
-      body += chunk;
+      chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try {
+        const body = chunks.length > 0 ? Buffer.concat(chunks, size).toString('utf8') : '';
         resolve(body ? JSON.parse(body) : {});
       } catch (e) {
-        reject(new Error('Invalid JSON body'));
+        const err = new Error('Invalid JSON body');
+        err.statusCode = 400;
+        reject(err);
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -191,6 +227,9 @@ function setCors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'content-type,x-pharmacy-id,x-report-token');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
 }
 
 function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host = '0.0.0.0' } = {}) {
@@ -204,7 +243,7 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
     if (logRequests) {
       res.on('finish', () => {
         const ms = Date.now() - requestStarted;
-        console.log(`${req.method} ${req.url} → ${res.statusCode} (${ms}ms)`);
+        console.log(`${req.method} ${redactUrlForLog(req.url)} → ${res.statusCode} (${ms}ms)`);
       });
     }
     setCors(res);
@@ -226,8 +265,21 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
       return;
     }
 
-    const providedToken = req.headers['x-report-token'] || url.searchParams.get('token') || '';
-    if (token && providedToken !== token) {
+    // Health check stays reachable before auth (for cloud probes and server status checks)
+    if (req.method === 'GET' && pathname === '/health') {
+      const boundPort = server.address()?.port || port;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        ok: true,
+        service: 'pharmacy-report-server',
+        time: new Date().toISOString(),
+        lanUrl: `http://${getLanIp()}:${boundPort}`
+      }));
+      return;
+    }
+
+    const providedToken = String(req.headers['x-report-token'] || url.searchParams.get('token') || '');
+    if (token && !timingSafeEqualStr(providedToken, token)) {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
       return;
@@ -258,17 +310,6 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
         const result = appendOperations(resolvedDataDir, pharmacyId, operations, payload.pharmacyName);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, added: result.added, total: result.total }));
-        return;
-      }
-
-      if (req.method === 'GET' && pathname === '/health') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({
-          ok: true,
-          service: 'pharmacy-report-server',
-          time: new Date().toISOString(),
-          lanUrl: `http://${getLanIp()}:${port}`
-        }));
         return;
       }
 
@@ -354,7 +395,8 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
 
       // --- Update feed (installer packages for the auto-updater) ---------
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/updates/')) {
-        const fileName = path.basename(decodeURIComponent(pathname.slice('/updates/'.length)));
+        // pathname is already decoded once above — do NOT decodeURIComponent twice!
+        const fileName = path.basename(pathname.slice('/updates/'.length));
         const filePath = path.join(resolvedDataDir, 'updates', fileName);
         if (!fileName || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
           res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -375,12 +417,22 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'no-cache'
         };
+        const pipeFile = (opts) => {
+          const stream = fs.createReadStream(filePath, opts);
+          stream.on('error', () => {
+            if (!res.headersSent) res.writeHead(500);
+            res.end();
+          });
+          res.on('close', () => stream.destroy());
+          stream.pipe(res);
+        };
         if (range) {
           const match = /bytes=(\d+)-(\d*)/.exec(range);
           if (match) {
             const start = Number(match[1]);
-            const end = match[2] ? Number(match[2]) : stat.size - 1;
-            if (start >= stat.size) {
+            const rawEnd = match[2] ? Number(match[2]) : stat.size - 1;
+            const end = Math.min(rawEnd, stat.size - 1);
+            if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= stat.size || end < start) {
               res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
               res.end();
               return;
@@ -389,14 +441,14 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
             headers['Content-Length'] = end - start + 1;
             res.writeHead(206, headers);
             if (req.method === 'HEAD') { res.end(); return; }
-            fs.createReadStream(filePath, { start, end }).pipe(res);
+            pipeFile({ start, end });
             return;
           }
         }
         headers['Content-Length'] = stat.size;
         res.writeHead(200, headers);
         if (req.method === 'HEAD') { res.end(); return; }
-        fs.createReadStream(filePath).pipe(res);
+        pipeFile();
         return;
       }
 
@@ -404,8 +456,13 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
       res.end(pageShell('غير موجود', '<div class="card"><h2>404 — الصفحة غير موجودة</h2><p class="sub">تأكد من رابط التقرير أو ارفع الوردية أولاً من التطبيق.</p><div class="actions"><a class="btn" href="/">الصفحة الرئيسية</a></div></div>'));
     } catch (err) {
       console.error('Report server error:', err);
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: err.message }));
+      if (!res.headersSent) {
+        const statusCode = Number(err?.statusCode) || 500;
+        res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      } else {
+        res.end();
+      }
     }
   });
 

@@ -365,26 +365,18 @@ export function ensureCloudToken() {
 // id is already taken by another installation a fresh id is generated, so two
 // pharmacies never share (or see) each other's reports.
 export async function claimCloudIdentity() {
-  const base = getReportBaseUrl();
+  // Always target the permanent cloud host (Cloudflare Worker) that implements /api/pharmacy/claim,
+  // never a LAN reportBaseUrl pointing at server/index.cjs.
+  const base = getPermanentReportBaseUrl();
   if (!base) return { ok: false, error: 'لا يوجد رابط سحابي' };
 
   let settings = readSettings();
   let pharmacyId = String(settings.cloudPharmacyId || '').trim();
-  let token = String(settings.reportToken || '').trim();
+  const existingToken = String(settings.reportToken || '').trim();
 
-  // First time on this machine: mint a fresh token (never reuse one that
-  // could have been shared) and remember that this identity is claimed.
-  let claimedId = '';
-  try {
-    claimedId = String(localStorage.getItem(CLOUD_CLAIM_KEY) || '');
-  } catch (e) {}
-  if (claimedId !== pharmacyId || !token) {
-    token = generateCloudToken();
-    try {
-      localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify({ ...settings, reportToken: token }));
-    } catch (e) {}
-    settings = { ...settings, reportToken: token };
-  }
+  // Reuse an existing token if already present; otherwise mint a candidate token in memory
+  // and ONLY persist it after the cloud server confirms 200 OK (so offline/404 never rotates printed QR tokens).
+  const candidateToken = existingToken || generateCloudToken();
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!pharmacyId) pharmacyId = generatePharmacyId();
@@ -397,7 +389,7 @@ export async function claimCloudIdentity() {
         body: JSON.stringify({
           pharmacyId,
           pharmacyName: settings.pharmacyName || '',
-          token
+          token: candidateToken
         }),
         signal: controller.signal
       });
@@ -405,7 +397,10 @@ export async function claimCloudIdentity() {
       const body = await res.json().catch(() => ({}));
       if (res.ok && body.ok) {
         try {
-          localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify({ ...settings, cloudPharmacyId: pharmacyId, reportToken: token }));
+          localStorage.setItem(
+            'PHARMACY_SETTINGS',
+            JSON.stringify({ ...settings, cloudPharmacyId: pharmacyId, reportToken: candidateToken })
+          );
           localStorage.setItem(CLOUD_CLAIM_KEY, pharmacyId);
         } catch (e) {}
         return { ok: true, pharmacyId, claimed: !!body.claimed };
