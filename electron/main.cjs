@@ -459,6 +459,8 @@ function createWindow() {
     height: 850,
     minWidth: 1024,
     minHeight: 720,
+    show: false,
+    backgroundColor: '#0B1220',
     title: 'صيدليتي - إدارة نقاط البيع والكاشير الذكي (قاعدة بيانات 30,000 دواء)',
     icon: path.join(__dirname, 'icon.ico'),
     autoHideMenuBar: true,
@@ -470,31 +472,50 @@ function createWindow() {
   });
 
   Menu.setApplicationMenu(null);
-  mainWindow.maximize();
 
-  // Load production dist/index.html
+  let windowShown = false;
+  const revealWindow = () => {
+    if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    windowShown = true;
+    mainWindow.maximize();
+    mainWindow.show();
+  };
+  mainWindow.once('ready-to-show', revealWindow);
+  setTimeout(revealWindow, 1800);
+
   const distPath = path.join(__dirname, '../dist/index.html');
-  if (fs.existsSync(distPath)) {
-    mainWindow.loadFile(distPath);
-  } else {
-    mainWindow.loadURL('http://localhost:3000');
-  }
+  const loadAppContent = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (fs.existsSync(distPath)) {
+      mainWindow.loadFile(distPath);
+    } else {
+      mainWindow.loadURL('http://localhost:3000');
+    }
+  };
+  loadAppContent();
 
-  // Check for a new release as soon as the program opens (the renderer also
-  // asks once; the in-flight guard makes the duplicate harmless), then again
-  // when the window is focused after a long break.
-  let lastFocusCheck = 0;
-  mainWindow.webContents.once('did-finish-load', () => {
-    setTimeout(() => {
-      if (app.isPackaged) performUpdateCheck().catch(() => {});
-    }, 8000);
+  // Recover automatically if the initial load fails or the renderer crashes
+  // (prevents ever getting stuck on a blank screen on first launch).
+  let loadRetries = 0;
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDesc) => {
+    console.warn(`did-fail-load (${errorCode}): ${errorDesc}`);
+    if (loadRetries < 3) {
+      loadRetries += 1;
+      setTimeout(loadAppContent, 400 * loadRetries);
+    } else {
+      revealWindow();
+    }
   });
-  mainWindow.on('focus', () => {
-    if (!app.isPackaged) return;
-    if (Date.now() - lastFocusCheck < 30 * 60 * 1000) return;
-    lastFocusCheck = Date.now();
-    performUpdateCheck().catch(() => {});
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.warn('render-process-gone:', details && details.reason);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      setTimeout(loadAppContent, 300);
+    }
   });
+
+  // Auto-update checks are strictly opt-in from the renderer (Settings -> autoCheckUpdates)
+  // so offline pharmacies and first-run launches never stall or hit GitHub unexpectedly.
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -942,9 +963,12 @@ ipcMain.handle('backup:save-json', async (event, options = {}) => {
 });
 
 app.whenReady().then(() => {
-  startEmbeddedReportServer();
-  stageBundledUpdateFeed();
   createWindow();
+  startEmbeddedReportServer();
+  // Defer 81MB installer staging so it never slows down initial window paint on HDDs
+  setTimeout(() => {
+    stageBundledUpdateFeed();
+  }, 4000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
