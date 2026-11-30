@@ -3,6 +3,7 @@ import { verifyLicenseToken, decodeToken, isLegacyLicenseKeyFormat } from './lic
 import { LICENSE_PUBLIC_KEYS } from './licensePublicKey.js';
 import { normalizeMid, isRevokedPayload, mergeRevocations } from './licenseRevocation.js';
 import { BUNDLED_REVOCATIONS } from './licenseRevocations.js';
+import { getHardwareMachineId } from './electronBridge.js';
 
 const LICENSE_STORAGE_KEY = 'PHARMACY_LICENSE_DATA';
 const MACHINE_ID_STORAGE_KEY = 'PHARMACY_MACHINE_ID';
@@ -84,16 +85,25 @@ function isRevokedToken(payload, revocations) {
  */
 export function getMachineId() {
   try {
+    // Prefer real physical hardware identity from Electron preload (MachineGuid + Motherboard UUID + Physical MACs)
+    const hwId = getHardwareMachineId();
+    if (hwId && hwId.startsWith('EGYP-')) {
+      try {
+        const savedLic = JSON.parse(localStorage.getItem(LICENSE_STORAGE_KEY) || 'null');
+        const existing = localStorage.getItem(MACHINE_ID_STORAGE_KEY);
+        // Preserve legacy ID ONLY if an already-activated LIC2 token is bound to it
+        if (existing && existing.startsWith('EGYP-') && existing !== hwId && savedLic?.license_key?.startsWith('LIC2.')) {
+          return existing;
+        }
+      } catch (_) {}
+      localStorage.setItem(MACHINE_ID_STORAGE_KEY, hwId);
+      return hwId;
+    }
+
     const existing = localStorage.getItem(MACHINE_ID_STORAGE_KEY);
     if (existing && existing.startsWith('EGYP-')) return existing;
 
-    let seed = 'POS-NODE-PRODUCTION';
-    if (typeof window !== 'undefined' && window.require) {
-      try {
-        const os = window.require('os');
-        seed = `${os.hostname()}-${os.platform()}-${os.arch()}`;
-      } catch (e) {}
-    }
+    const seed = 'POS-NODE-PRODUCTION';
 
     let h1 = 0xdeadbeef, h2 = 0x41c64e6d;
     const str = seed + 'PHARMACY-PRO-NODE-2026';

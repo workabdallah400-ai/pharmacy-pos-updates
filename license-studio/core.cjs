@@ -125,6 +125,34 @@ function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, note } 
   };
 }
 
+function issuePasswordResetToken(privateKey, { mid, hours = 24 } = {}) {
+  const machineId = normalizeMachineId(mid);
+  if (!isValidMachineId(machineId)) {
+    throw new Error('كود الجهاز غير صالح — الصيغة الصحيحة: EGYP-XXXX-YYYY-ZZZZ');
+  }
+  const parsedHours = Number(hours);
+  const safeHours = Number.isFinite(parsedHours) ? Math.max(1, Math.min(72, Math.floor(parsedHours))) : 24;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = nowSec + safeHours * 3600;
+
+  const payload = {
+    kid: APP_PUBLIC_KEY.kid,
+    lid: crypto.randomUUID(),
+    mid: machineId,
+    typ: 'RESET_PIN',
+    iat: nowSec,
+    exp
+  };
+  const token = signToken(privateKey, payload);
+  return {
+    token,
+    payload,
+    hours: safeHours,
+    expiresAt: new Date(exp * 1000).toISOString(),
+    note: `كود إعادة تعيين كلمة المرور (${safeHours} ساعة)`
+  };
+}
+
 function revokeLicense(privateKey, { mid, reason } = {}) {
   const machineId = normalizeMachineId(mid);
   if (!isValidMachineId(machineId)) {
@@ -234,6 +262,7 @@ module.exports = {
   publicJwkOf,
   keyMatchesApp,
   issueLicense,
+  issuePasswordResetToken,
   revokeLicense,
   inspectToken,
   mergeRevocations,

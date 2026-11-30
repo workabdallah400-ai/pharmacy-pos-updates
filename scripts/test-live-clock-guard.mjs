@@ -79,6 +79,49 @@ async function main() {
     assert.equal(r.tampered, true);
   });
 
+  await runTest('clockGuard detects Windows TimeZone change (Cairo -> USA / +8) and recovers when returned, while ignoring Egypt DST ±60m', async () => {
+    const { createClockGuard } = await import('../src/utils/clockGuard.js');
+    const t0Wall = Date.UTC(2026, 10, 30, 2, 0, 0);
+    const guard = createClockGuard({
+      initialWallMs: t0Wall,
+      initialPerfMs: 1000,
+      initialTimeZone: 'Africa/Cairo',
+      initialTzOffsetMin: -120,
+      toleranceMs: 2 * 60 * 1000
+    });
+
+    // Egypt DST transition: same Africa/Cairo zone, offset shifts -120 -> -180 (60 min) => ALLOWED
+    let r = guard.check({
+      nowWallMs: t0Wall + 5000,
+      nowPerfMs: 6000,
+      nowTimeZone: 'Africa/Cairo',
+      nowTzOffsetMin: -180
+    });
+    assert.equal(r.ok, true, 'Egypt DST (±60m in Africa/Cairo) must not trigger tamper');
+
+    // User changes Windows TimeZone to USA (America/New_York, UTC-5 = +300) => TAMPERED!
+    r = guard.check({
+      nowWallMs: t0Wall + 10000,
+      nowPerfMs: 11000,
+      nowTimeZone: 'America/New_York',
+      nowTzOffsetMin: 300
+    });
+    assert.equal(r.ok, false);
+    assert.equal(r.tampered, true);
+    assert.equal(r.reason, 'TIMEZONE');
+
+    // User switches Windows TimeZone back to Africa/Cairo => RECOVERED!
+    r = guard.check({
+      nowWallMs: t0Wall + 15000,
+      nowPerfMs: 16000,
+      nowTimeZone: 'Africa/Cairo',
+      nowTzOffsetMin: -120
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.tampered, false);
+    assert.equal(r.recovered, true);
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 }

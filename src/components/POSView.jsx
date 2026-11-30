@@ -43,6 +43,11 @@ import {
   parseScannedBarcode,
   createBarcodeBurstDetector
 } from '../utils/barcodeScanner';
+import { getElectronBridge } from '../utils/electronBridge';
+import {
+  findDuplicateIngredientInCart,
+  evaluateNearExpiryDiscount
+} from '../utils/posClinicalAlerts';
 
 export function POSView({
   currentUser,
@@ -472,6 +477,26 @@ export function POSView({
       return;
     }
 
+    // Clinical Alert: duplicate active ingredient in the same invoice
+    const dupIngredient = findDuplicateIngredientInCart(cart, medicine);
+    if (dupIngredient) {
+      const existingName = dupIngredient.existingItem.trade_name_ar || dupIngredient.existingItem.trade_name;
+      const newName = medicine.trade_name_ar || medicine.trade_name;
+      showToast(
+        `⚠️ تنبيه دوائي: [${newName}] يحتوي على نفس المادة الفعالة الموجودة في [${existingName}] (${dupIngredient.sharedIngredient})!`,
+        'warning'
+      );
+    }
+
+    // Near-Expiry Clearance Alert: notify cashier to offer a discount
+    const nearExp = evaluateNearExpiryDiscount(medicine.expiry);
+    if (nearExp.isNearExpiry && !dupIngredient) {
+      showToast(
+        `🏷️ تنبيه قرب صلاحية [${medicine.trade_name_ar || medicine.trade_name}]: ${nearExp.badgeLabel}`,
+        'info'
+      );
+    }
+
     playBarcodeBeep();
 
     setCart((prevCart) => addCartItemImmutable(prevCart, medicine, unitType));
@@ -766,11 +791,9 @@ export function POSView({
       playCashDrawerSound();
       try {
         const savedSettings = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}');
-        if (typeof window !== 'undefined' && window.require) {
-          const { ipcRenderer } = window.require('electron');
-          if (savedSettings.enableSilentPrint) {
-            ipcRenderer.invoke('print:silent', { silent: true, printBackground: true });
-          }
+        const bridge = getElectronBridge();
+        if (bridge && savedSettings.enableSilentPrint) {
+          bridge.invoke('print:silent', { silent: true, printBackground: true });
         }
       } catch (e) {}
 
@@ -936,14 +959,21 @@ export function POSView({
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          {med.expiry && (
-                            <span
-                              className="text-[10px] font-bold font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-lg shrink-0"
-                              title="أقرب تاريخ صلاحية متاح للبيع (يتم بيع الأقدم أولاً تلقائياً)"
-                            >
-                              صلاحية: {med.expiry}
-                            </span>
-                          )}
+                          {med.expiry && (() => {
+                            const nearExp = evaluateNearExpiryDiscount(med.expiry);
+                            return (
+                              <span
+                                className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded-lg shrink-0 border ${
+                                  nearExp.isNearExpiry
+                                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                }`}
+                                title="أقرب تاريخ صلاحية متاح للبيع (يتم بيع الأقدم أولاً تلقائياً)"
+                              >
+                                صلاحية: {med.expiry}{nearExp.isNearExpiry ? ` • خصم ${nearExp.suggestedDiscountPct}%` : ''}
+                              </span>
+                            );
+                          })()}
                           <span className="text-[10px] font-bold font-mono bg-[#17233A] text-teal-300 border border-[#23324D] px-2 py-0.5 rounded-lg shrink-0">
                             رف: {med.shelf}
                           </span>

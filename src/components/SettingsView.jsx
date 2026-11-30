@@ -65,6 +65,7 @@ import { setTunnelUrl, getReportBaseUrl } from '../utils/reportServer';
 import { isValidPhone } from '../utils/validation';
 import { digitsOnly, nameInput, phoneInput } from '../utils/inputGuards';
 import { notifyPharmacyIdentityUpdated } from '../utils/pharmacyIdentity';
+import { getElectronBridge } from '../utils/electronBridge';
 
 export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser, initialTab = 'receipt' }) {
   const [settings, setSettings] = useState(() => {
@@ -402,10 +403,10 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
       // In the packaged Electron app use the native "Save As" dialog: writing
       // the file directly avoids the browser download path that silently
       // produced a 0-byte file for multi-megabyte Blobs on some Windows PCs.
-      if (typeof window !== 'undefined' && window.require) {
+      const bridge = getElectronBridge();
+      if (bridge) {
         try {
-          const { ipcRenderer } = window.require('electron');
-          const res = await ipcRenderer.invoke('backup:save-json', { filename, content });
+          const res = await bridge.invoke('backup:save-json', { filename, content });
           if (res?.success) {
             showToast(`تم حفظ نسخة احتياطية كاملة في: [${res.fileName}] 💾`);
             playCashDrawerSound();
@@ -486,14 +487,7 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
    * it, stores a safety snapshot and copies it in chunks with progress.
    * ----------------------------------------------------------------------- */
 
-  const sqliteIpc = () => {
-    try {
-      if (typeof window !== 'undefined' && window.require) {
-        return window.require('electron').ipcRenderer;
-      }
-    } catch (e) {}
-    return null;
-  };
+  const sqliteIpc = () => getElectronBridge();
 
   const refreshLocalBackups = async () => {
     const ipc = sqliteIpc();

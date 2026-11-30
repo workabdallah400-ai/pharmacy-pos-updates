@@ -287,6 +287,35 @@ ipcMain.handle('license:issue', async (_event, input) => {
   }
 });
 
+ipcMain.handle('license:reset-password', async (_event, input) => {
+  const loaded = loadPrivateKey();
+  if (!loaded) return { ok: false, error: 'لم يتم استيراد المفتاح الخاص بعد.' };
+  try {
+    const result = core.issuePasswordResetToken(loaded.key, input || {});
+    appendLog({
+      issuedAt: new Date().toISOString(),
+      mid: result.payload.mid,
+      typ: result.payload.typ,
+      lid: result.payload.lid,
+      kid: result.payload.kid,
+      exp: result.payload.exp,
+      expDate: result.expiresAt
+    });
+    const check = core.inspectToken(loaded.key, result.token);
+    return {
+      ok: true,
+      token: result.token,
+      payload: result.payload,
+      hours: result.hours,
+      expiresAt: result.expiresAt,
+      signatureValid: check.signatureValid,
+      matchesApp: check.matchesAppKey
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
 ipcMain.handle('license:revoke', async (_event, input) => {
   const loaded = loadPrivateKey();
   if (!loaded) return { ok: false, error: 'لم يتم استيراد المفتاح الخاص بعد.' };

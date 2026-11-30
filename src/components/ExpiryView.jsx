@@ -25,6 +25,7 @@ import { ExpiryReportModal } from './ExpiryReportModal';
 import { confirmDialog } from './ConfirmDialog';
 import { playBarcodeBeep, playCashDrawerSound } from '../utils/sound';
 import { sqliteService } from '../db/sqliteService';
+import { evaluateNearExpiryDiscount } from '../utils/posClinicalAlerts';
 
 export function ExpiryView({
   suppliers,
@@ -702,6 +703,15 @@ export function ExpiryView({
                                   طوارئ مرتجع
                                 </span>
                               )}
+                              {(() => {
+                                const nearExp = evaluateNearExpiryDiscount(batch.expiry_date);
+                                if (!nearExp.isNearExpiry) return null;
+                                return (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold">
+                                    🏷️ مقترح خصم {nearExp.suggestedDiscountPct}%
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
                               <span>{batch.trade_name}</span>

@@ -57,7 +57,8 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
           allMap.set(Number(m.id), m);
           initialCounts[m.id] = {
             boxes: Number(m.stock_boxes) || 0,
-            strips: Number(m.stock_strips) || 0
+            strips: Number(m.stock_strips) || 0,
+            units: Number(m.stock_units) || 0
           };
         });
 
@@ -76,7 +77,8 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
             if (!initialCounts[m.id]) {
               initialCounts[m.id] = {
                 boxes: Number(m.stock_boxes) || 0,
-                strips: Number(m.stock_strips) || 0
+                strips: Number(m.stock_strips) || 0,
+                units: Number(m.stock_units) || 0
               };
             }
           });
@@ -124,7 +126,8 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
             if (!nextCounts[m.id]) {
               nextCounts[m.id] = {
                 boxes: Number(m.stock_boxes) || 0,
-                strips: Number(m.stock_strips) || 0
+                strips: Number(m.stock_strips) || 0,
+                units: Number(m.stock_units) || 0
               };
             }
           });
@@ -141,7 +144,7 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
     setCountedData((prev) => ({
       ...prev,
       [id]: {
-        ...(prev[id] || { strips: 0 }),
+        ...(prev[id] || { strips: 0, units: 0 }),
         boxes: num
       }
     }));
@@ -154,14 +157,26 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
     setCountedData((prev) => ({
       ...prev,
       [id]: {
-        ...(prev[id] || { boxes: 0 }),
+        ...(prev[id] || { boxes: 0, units: 0 }),
         strips: num
       }
     }));
   };
 
-  // Discrepancy analysis: evaluated across ALL counted items in medicinesById,
-  // NOT just the currently filtered/displayed search results.
+  const handleUnitChange = (id, val, unitsPerStrip = 1) => {
+    const maxUnits = Math.max(0, unitsPerStrip - 1);
+    const parsed = Math.max(0, parseInt(val, 10) || 0);
+    const num = Math.min(maxUnits, parsed);
+    setCountedData((prev) => ({
+      ...prev,
+      [id]: {
+        ...(prev[id] || { boxes: 0, strips: 0 }),
+        units: num
+      }
+    }));
+  };
+
+  // Discrepancy analysis: evaluated across ALL counted items in medicinesById across all 3 tiers.
   const discrepancies = useMemo(() => {
     const list = [];
     for (const [medId, counted] of Object.entries(countedData)) {
@@ -169,25 +184,34 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
       if (!med || !counted) continue;
 
       const spb = Math.max(1, parseInt(med.strips_per_box, 10) || 1);
-      const systemTotalStrips = ((parseInt(med.stock_boxes, 10) || 0) * spb) + (parseInt(med.stock_strips, 10) || 0);
+      const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 1);
+      const upb = spb * ups;
 
-      // Normalize actual strips: if actual strips >= spb, roll into boxes
+      const systemTotalUnits =
+        ((parseInt(med.stock_boxes, 10) || 0) * upb) +
+        ((parseInt(med.stock_strips, 10) || 0) * ups) +
+        (parseInt(med.stock_units, 10) || 0);
+
       const rawBoxes = Math.max(0, parseInt(counted.boxes, 10) || 0);
       const rawStrips = Math.max(0, parseInt(counted.strips, 10) || 0);
-      const countedTotalStrips = (rawBoxes * spb) + rawStrips;
+      const rawUnits = Math.max(0, parseInt(counted.units, 10) || 0);
+      const countedTotalUnits = (rawBoxes * upb) + (rawStrips * ups) + rawUnits;
 
-      if (systemTotalStrips !== countedTotalStrips) {
-        const diffStrips = countedTotalStrips - systemTotalStrips;
-        const diffBoxesEquiv = diffStrips / spb;
+      if (systemTotalUnits !== countedTotalUnits) {
+        const diffUnits = countedTotalUnits - systemTotalUnits;
+        const diffBoxesEquiv = diffUnits / upb;
         const diffValue = diffBoxesEquiv * (Number(med.price_box) || 0);
+        const rem = countedTotalUnits % upb;
 
         list.push({
           med,
-          actual_boxes: Math.floor(countedTotalStrips / spb),
-          actual_strips: countedTotalStrips % spb,
+          actual_boxes: Math.floor(countedTotalUnits / upb),
+          actual_strips: Math.floor(rem / ups),
+          actual_units: rem % ups,
           stock_boxes: Number(med.stock_boxes) || 0,
           stock_strips: Number(med.stock_strips) || 0,
-          diffStrips,
+          stock_units: Number(med.stock_units) || 0,
+          diffUnits,
           diffValue: Math.round(diffValue * 100) / 100
         });
       }
@@ -228,8 +252,10 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
         id: d.med.id,
         actual_boxes: d.actual_boxes,
         actual_strips: d.actual_strips,
+        actual_units: d.actual_units,
         stock_boxes: d.stock_boxes,
         stock_strips: d.stock_strips,
+        stock_units: d.stock_units,
         price_box: d.med.price_box
       }));
 
@@ -414,15 +440,21 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
                 <tbody className="divide-y divide-[#23324D]/60 font-medium">
                   {displayedMedicines.slice(0, displayLimit).map((med) => {
                     const spb = Math.max(1, parseInt(med.strips_per_box, 10) || 1);
+                    const ups = Math.max(1, parseInt(med.units_per_strip, 10) || 1);
+                    const upb = spb * ups;
                     const sysBoxes = Number(med.stock_boxes) || 0;
                     const sysStrips = Number(med.stock_strips) || 0;
-                    const currentCount = countedData[med.id] || { boxes: sysBoxes, strips: sysStrips };
+                    const sysUnits = Number(med.stock_units) || 0;
+                    const currentCount = countedData[med.id] || { boxes: sysBoxes, strips: sysStrips, units: sysUnits };
 
-                    const sysTotalStrips = (sysBoxes * spb) + sysStrips;
-                    const actTotalStrips = (currentCount.boxes * spb) + currentCount.strips;
-                    const diffStrips = actTotalStrips - sysTotalStrips;
-                    const diffVal = (diffStrips / spb) * (Number(med.price_box) || 0);
-                    const hasDiff = diffStrips !== 0;
+                    const sysTotalUnits = (sysBoxes * upb) + (sysStrips * ups) + sysUnits;
+                    const actTotalUnits =
+                      ((Number(currentCount.boxes) || 0) * upb) +
+                      ((Number(currentCount.strips) || 0) * ups) +
+                      (Number(currentCount.units) || 0);
+                    const diffUnits = actTotalUnits - sysTotalUnits;
+                    const diffVal = (diffUnits / upb) * (Number(med.price_box) || 0);
+                    const hasDiff = diffUnits !== 0;
 
                     return (
                       <tr
@@ -442,12 +474,12 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
 
                         <td className="p-3 text-center font-mono text-slate-300">
                           <span className="px-2 py-0.5 rounded bg-[#17233A] border border-[#23324D]">
-                            {sysBoxes} ع {spb > 1 ? `+ ${sysStrips} ش` : ''}
+                            {sysBoxes} ع {spb > 1 ? `+ ${sysStrips} ش` : ''} {ups > 1 ? `+ ${sysUnits} و` : ''}
                           </span>
                         </td>
 
                         <td className="p-3 text-center bg-purple-950/20 border-x border-[#23324D]">
-                          <div className="flex items-center justify-center gap-1.5">
+                          <div className="flex items-center justify-center gap-1.5 flex-wrap">
                             <div className="flex items-center gap-1">
                               <input
                                 type="number"
@@ -472,13 +504,27 @@ export function StockTakeModal({ isOpen, onClose, currentUser, onComplete }) {
                                 <span className="text-[10px] text-purple-300">شريط</span>
                               </div>
                             )}
+
+                            {ups > 1 && (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={ups - 1}
+                                  value={currentCount.units ?? 0}
+                                  onChange={(e) => handleUnitChange(med.id, e.target.value, ups)}
+                                  className="w-12 h-7 text-center font-mono font-bold bg-[#111A2B] border border-purple-400/50 rounded-lg text-white text-xs outline-none focus:border-purple-300"
+                                />
+                                <span className="text-[10px] text-purple-300">وحدة</span>
+                              </div>
+                            )}
                           </div>
                         </td>
 
                         <td className="p-3 text-center font-mono font-bold">
                           {hasDiff ? (
-                            <span className={diffStrips > 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                              {diffStrips > 0 ? `+${diffStrips}` : diffStrips} شريط
+                            <span className={diffUnits > 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                              {diffUnits > 0 ? `+${diffUnits}` : diffUnits} {ups > 1 ? 'وحدة' : 'شريط'}
                             </span>
                           ) : (
                             <span className="text-slate-400">مطابق ✓</span>

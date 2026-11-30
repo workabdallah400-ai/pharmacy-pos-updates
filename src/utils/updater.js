@@ -3,16 +3,12 @@
 
 // Injected by Vite from package.json. The browser build is not "v1.0.0";
 // it must report the same version as the header badge and the installer.
+import { getElectronBridge } from './electronBridge.js';
+
 const FALLBACK_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.5';
 
 function getIpc() {
-  try {
-    if (typeof window !== 'undefined' && window.require) {
-      const electron = window.require('electron');
-      if (electron && electron.ipcRenderer) return electron.ipcRenderer;
-    }
-  } catch (e) {}
-  return null;
+  return getElectronBridge();
 }
 
 export function isUpdateSupported() {

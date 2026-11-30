@@ -32,20 +32,23 @@ const releaseBody = [
 ].join('\n');
 
 function getCredential() {
-  const r = spawnSync('git', ['credential', 'fill'], {
-    input: 'protocol=https\nhost=github.com\n\n',
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 15000
-  });
-  if (r.status !== 0) {
-    throw new Error('GitHub credential helper did not return credentials. Run this script in your regular PowerShell window.');
+  const envToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  if (envToken) {
+    return { username: 'x-access-token', password: envToken.trim() };
   }
+  const r = spawnSync('git', ['credential', 'fill'], {
+    input: 'protocol=https\nhost=github.com\npath=workabdallah400-ai/pharmacy-pos-updates.git\n\n',
+    encoding: 'utf8',
+    windowsHide: false,
+    timeout: 60000
+  });
   const out = String(r.stdout || '');
   const username = (out.match(/^username=(.*)$/m) || [])[1];
   const password = (out.match(/^password=(.*)$/m) || [])[1];
-  if (!username || !password) throw new Error('No GitHub credentials available');
-  return { username, password };
+  if (username && password) return { username, password };
+  throw new Error(
+    `GitHub credential helper did not return credentials (status=${r.status}, err=${r.error?.message || r.stderr || 'none'}).`
+  );
 }
 
 const cred = getCredential();

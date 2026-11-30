@@ -52,6 +52,14 @@ export function ReportsView({ currentUser }) {
   const [isRefunding, setIsRefunding] = useState(false);
   const [showReturnModal, setShowReturnModal] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
+  const [fixedExpenses, setFixedExpenses] = useState([]);
+  const [showFixedModal, setShowFixedModal] = useState(false);
+  const [feCategory, setFeCategory] = useState('إيجار');
+  const [feTitle, setFeTitle] = useState('');
+  const [feAmount, setFeAmount] = useState('');
+  const [feMonth, setFeMonth] = useState(() => toBusinessDateKey(new Date()).slice(0, 7));
+  const [feNotes, setFeNotes] = useState('');
+  const [isSavingFe, setIsSavingFe] = useState(false);
 
   const canRefund = hasPermission(currentUser, 'canRefund');
 
@@ -109,6 +117,51 @@ export function ReportsView({ currentUser }) {
     fetchData();
     return () => { isCurrent = false; };
   }, []);
+
+  const refreshFixedExpenses = async (monthStr = feMonth) => {
+    try {
+      const rows = await sqliteService.getFixedExpenses(monthStr);
+      setFixedExpenses(Array.isArray(rows) ? rows : []);
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    refreshFixedExpenses(feMonth);
+  }, [feMonth]);
+
+  const handleAddFixedExpense = async (e) => {
+    e?.preventDefault();
+    if (isSavingFe) return;
+    setIsSavingFe(true);
+    try {
+      await sqliteService.addFixedExpense({
+        category: feCategory,
+        title: feTitle,
+        amount: parseFloat(feAmount),
+        expense_month: feMonth,
+        notes: feNotes
+      });
+      setFeTitle('');
+      setFeAmount('');
+      setFeNotes('');
+      await refreshFixedExpenses(feMonth);
+      showToast('تم حفظ المصروف الثابت بنجاح ✓');
+    } catch (err) {
+      showToast(err?.message || 'تعذر حفظ المصروف الثابت');
+    } finally {
+      setIsSavingFe(false);
+    }
+  };
+
+  const handleDeleteFixedExpense = async (id) => {
+    try {
+      await sqliteService.deleteFixedExpense(id);
+      await refreshFixedExpenses(feMonth);
+      showToast('تم حذف المصروف الثابت');
+    } catch (err) {
+      showToast(err?.message || 'تعذر الحذف');
+    }
+  };
 
   // Financial Stats Computations
   const getInvoiceTotal = (inv) => Number(inv.total_retail ?? inv.net_total ?? inv.total ?? 0) || 0;
@@ -269,14 +322,25 @@ export function ReportsView({ currentUser }) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCSV}
-          className="px-4 py-2 rounded-xl bg-[#17233A] hover:bg-[#202E4C] border border-[#23324D] text-slate-200 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer"
-        >
-          <Download className="w-4 h-4 text-teal-400" />
-          <span>تصدير تقرير المبيعات (CSV)</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowFixedModal(true)}
+            className="px-4 py-2 rounded-xl bg-[#17233A] hover:bg-[#202E4C] border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer"
+          >
+            <Wallet className="w-4 h-4 text-amber-400" />
+            <span>المصاريف الثابتة ({fixedExpenses.reduce((s, r) => s + (Number(r.amount) || 0), 0).toFixed(0)} ج.م)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            className="px-4 py-2 rounded-xl bg-[#17233A] hover:bg-[#202E4C] border border-[#23324D] text-slate-200 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-teal-400" />
+            <span>تصدير تقرير المبيعات (CSV)</span>
+          </button>
+        </div>
       </div>
 
       {/* Main Content */}
@@ -300,21 +364,30 @@ export function ReportsView({ currentUser }) {
             </div>
           </div>
 
-          {/* Net Profit */}
-          <div className="bg-[#111A2B] border border-[#23324D] rounded-2xl p-4 flex items-center justify-between shadow-sm">
-            <div>
-              <span className="text-xs text-slate-400 font-medium block mb-1">صافي الأرباح المحققة</span>
-              <div className="text-2xl font-black text-emerald-400 font-mono" dir="ltr">
-                {netProfit >= 0 ? `+${netProfit.toFixed(2)}` : netProfit.toFixed(2)} <span className="text-xs font-bold text-emerald-300">ج.م</span>
+          {/* Net Profit + True Net Profit after Fixed Expenses */}
+          {(() => {
+            const totalFixed = fixedExpenses.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+            const trueNetProfit = netProfit - totalFixed;
+            return (
+              <div className="bg-[#111A2B] border border-[#23324D] rounded-2xl p-4 flex items-center justify-between shadow-sm">
+                <div>
+                  <span className="text-xs text-slate-400 font-medium block mb-1">صافي الأرباح المحققة</span>
+                  <div className="text-2xl font-black text-emerald-400 font-mono" dir="ltr">
+                    {netProfit >= 0 ? `+${netProfit.toFixed(2)}` : netProfit.toFixed(2)} <span className="text-xs font-bold text-emerald-300">ج.م</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    صافي الربح الحقيقي (بعد الثابتة {feMonth}):{' '}
+                    <span className={trueNetProfit >= 0 ? 'text-teal-300 font-bold' : 'text-rose-400 font-bold'} dir="ltr">
+                      {trueNetProfit.toFixed(2)} ج.م
+                    </span>
+                  </div>
+                </div>
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
+                  <TrendingUp className="w-6 h-6" />
+                </div>
               </div>
-              <span className="text-[10px] text-slate-400 font-mono">
-                هامش الربح: {totalSales > 0 ? ((netProfit / totalSales) * 100).toFixed(1) : 0}%
-              </span>
-            </div>
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
-              <TrendingUp className="w-6 h-6" />
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Average Invoice */}
           <div className="bg-[#111A2B] border border-[#23324D] rounded-2xl p-4 flex items-center justify-between shadow-sm">
@@ -830,6 +903,114 @@ export function ReportsView({ currentUser }) {
           setRefunds(freshRefunds || []);
         }}
       />
+
+      {/* Fixed Monthly Pharmacy Expenses Modal */}
+      {showFixedModal && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-[#111A2B] border border-[#23324D] rounded-3xl p-6 shadow-2xl space-y-4 max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-[#23324D] pb-3">
+              <div>
+                <h3 className="text-base font-black text-white">المصاريف الثابتة الشهرية للصيدلية</h3>
+                <p className="text-xs text-slate-400">إيجار، رواتب، كهرباء، ضرائب — تُخصم من الأرباح لحساب صافي الربح الحقيقي</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFixedModal(false)}
+                className="px-3 py-1.5 rounded-xl bg-[#17233A] text-slate-300 text-xs font-bold hover:bg-[#23324D] cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+
+            <form onSubmit={handleAddFixedExpense} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-[#0B1220] border border-[#23324D] rounded-2xl p-3">
+              <select
+                value={feCategory}
+                onChange={(e) => setFeCategory(e.target.value)}
+                className="h-9 bg-[#111A2B] border border-[#23324D] rounded-xl px-2 text-xs text-white"
+              >
+                <option value="إيجار">إيجار</option>
+                <option value="رواتب">رواتب</option>
+                <option value="كهرباء ومياه">كهرباء ومياه</option>
+                <option value="إنترنت واتصالات">إنترنت واتصالات</option>
+                <option value="ضرائب وتراخيص">ضرائب وتراخيص</option>
+                <option value="أخرى">أخرى</option>
+              </select>
+              <input
+                type="text"
+                value={feTitle}
+                onChange={(e) => setFeTitle(e.target.value)}
+                placeholder="البيان (مثلاً: إيجار الشهر)..."
+                className="h-9 bg-[#111A2B] border border-[#23324D] rounded-xl px-3 text-xs text-white"
+              />
+              <input
+                type="number"
+                min="1"
+                step="0.01"
+                value={feAmount}
+                onChange={(e) => setFeAmount(e.target.value)}
+                placeholder="المبلغ ج.م"
+                className="h-9 bg-[#111A2B] border border-[#23324D] rounded-xl px-3 text-xs text-white font-mono"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  type="month"
+                  value={feMonth}
+                  onChange={(e) => setFeMonth(e.target.value)}
+                  className="h-9 bg-[#111A2B] border border-[#23324D] rounded-xl px-2 text-xs text-white font-mono flex-1"
+                />
+                <button
+                  type="submit"
+                  disabled={isSavingFe}
+                  className="px-3 h-9 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  إضافة
+                </button>
+              </div>
+            </form>
+
+            <div className="flex-1 overflow-y-auto bg-[#0B1220] border border-[#23324D] rounded-2xl">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[#141E30] text-slate-300 border-b border-[#23324D]">
+                  <tr>
+                    <th className="p-2.5">البند</th>
+                    <th className="p-2.5">البيان</th>
+                    <th className="p-2.5 text-center">الشهر</th>
+                    <th className="p-2.5 text-center">المبلغ</th>
+                    <th className="p-2.5 text-center">حذف</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#23324D]/60">
+                  {fixedExpenses.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-slate-400">
+                        لا توجد مصاريف ثابتة مسجلة لشهر {feMonth}.
+                      </td>
+                    </tr>
+                  ) : fixedExpenses.map((row) => (
+                    <tr key={row.id}>
+                      <td className="p-2.5 font-bold text-amber-300">{row.category}</td>
+                      <td className="p-2.5 text-white">{row.title}</td>
+                      <td className="p-2.5 text-center font-mono text-slate-400">{row.expense_month}</td>
+                      <td className="p-2.5 text-center font-mono font-bold text-rose-400" dir="ltr">
+                        {(Number(row.amount) || 0).toFixed(2)} ج.م
+                      </td>
+                      <td className="p-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFixedExpense(row.id)}
+                          className="px-2 py-1 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[11px] font-bold cursor-pointer"
+                        >
+                          حذف
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { getElectronBridge } from './utils/electronBridge';
 import './index.css';
 
 // Global Clean Slate Zero: Clears all previous test/mock data from browser localStorage
@@ -46,11 +47,9 @@ try {
 
   const savedSize = localStorage.getItem('PHARMACY_APP_FONT_SIZE') || 'md';
   const factor = { sm: 0.9, md: 1, lg: 1.1, xl: 1.2 }[savedSize] || 1;
-  if (window.require) {
-    const { webFrame } = window.require('electron');
-    if (webFrame && typeof webFrame.setZoomFactor === 'function') {
-      webFrame.setZoomFactor(factor);
-    }
+  const bridge = getElectronBridge();
+  if (bridge && typeof bridge.setZoomFactor === 'function') {
+    bridge.setZoomFactor(factor);
   } else {
     document.documentElement.style.zoom = factor === 1 ? '' : String(factor);
   }

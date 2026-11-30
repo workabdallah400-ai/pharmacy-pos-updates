@@ -9,6 +9,7 @@
 // and renders the styled Arabic shift report at `/r/<shiftId>`.
 
 import { DEFAULT_SETTINGS } from '../data/mockSettings.js';
+import { getElectronBridge } from './electronBridge.js';
 
 export const REPORT_AUTO_BASE_KEY = 'PHARMACY_REPORT_AUTO_BASE';
 export const REPORT_INFO_KEY = 'PHARMACY_REPORT_INFO';
@@ -89,13 +90,7 @@ export function baseUrlFromSyncEndpoint(endpoint) {
 }
 
 function getElectronIpc() {
-  try {
-    if (typeof window !== 'undefined' && window.require) {
-      const electron = window.require('electron');
-      if (electron && electron.ipcRenderer) return electron.ipcRenderer;
-    }
-  } catch (e) {}
-  return null;
+  return getElectronBridge();
 }
 
 function persistInfo(info) {

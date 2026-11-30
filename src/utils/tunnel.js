@@ -2,14 +2,10 @@
 // process. Every function is a safe no-op when the app runs in a plain
 // browser (Vite dev mode).
 
+import { getElectronBridge } from './electronBridge.js';
+
 function getIpc() {
-  try {
-    if (typeof window !== 'undefined' && window.require) {
-      const electron = window.require('electron');
-      if (electron && electron.ipcRenderer) return electron.ipcRenderer;
-    }
-  } catch (e) {}
-  return null;
+  return getElectronBridge();
 }
 
 export function isTunnelSupported() {

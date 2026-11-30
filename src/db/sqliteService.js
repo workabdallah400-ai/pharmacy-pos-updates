@@ -17,6 +17,7 @@ import { hashPassword, verifyPassword, validatePasswordPolicy } from '../utils/p
 import { containsArabic, isValidPhoneValue } from '../utils/inputGuards.js';
 import { verifyLicenseToken } from '../utils/licenseToken.js';
 import { LICENSE_PUBLIC_KEYS } from '../utils/licensePublicKey.js';
+import { getElectronBridge } from '../utils/electronBridge.js';
 
 // IndexedDB helper for browser & mobile offline database persistence
 const IDB_NAME = 'PharmacyPOS_DB';
@@ -99,22 +100,21 @@ class SQLiteService {
       try {
         console.log('📦 Initializing SQLite Database Service...');
 
-        // Check if running in Electron with IPC or Node fs
-        const isElectron = typeof window !== 'undefined' && window.require;
+        const bridge = getElectronBridge();
+        const isElectron = !!bridge;
         let dbBuffer = null;
 
         if (isElectron) {
           try {
-            const { ipcRenderer } = window.require('electron');
-            this.dbFilePath = await ipcRenderer.invoke('db:getPath');
-            const ipcBuf = await ipcRenderer.invoke('db:read');
+            this.dbFilePath = await bridge.invoke('db:getPath');
+            const ipcBuf = await bridge.invoke('db:read');
             if (ipcBuf && ipcBuf.length > 0) {
               dbBuffer = new Uint8Array(ipcBuf);
               console.log('✅ Loaded database via Electron IPC:', this.dbFilePath);
             }
           } catch (ipcErr) {}
 
-          if (!dbBuffer) {
+          if (!dbBuffer && typeof window !== 'undefined' && window.require) {
             try {
               const fs = window.require('fs');
               const path = window.require('path');
@@ -282,12 +282,11 @@ class SQLiteService {
       return Promise.resolve();
     }
 
-    const isElectron = typeof window !== 'undefined' && window.require;
-    if (isElectron) {
+    const bridge = getElectronBridge();
+    if (bridge) {
       this._saveInFlight = (async () => {
         try {
-          const { ipcRenderer } = window.require('electron');
-          const res = await ipcRenderer.invoke('db:write', buffer);
+          const res = await bridge.invoke('db:write', buffer);
           if (res && res.success === false) {
             // Never fight a database restore in progress.
             this._savePending = false;
@@ -342,9 +341,11 @@ class SQLiteService {
       if (this._saveSuspended || !this._savePending || !this.db) return;
       try {
         const buffer = new Uint8Array(this.db.export());
-        const { ipcRenderer } = window.require('electron');
-        ipcRenderer.sendSync('db:write-sync', buffer);
-        this._savePending = false;
+        const bridge = getElectronBridge();
+        if (bridge) {
+          bridge.sendSync('db:write-sync', buffer);
+          this._savePending = false;
+        }
       } catch (e) {}
     });
   }
@@ -382,13 +383,12 @@ class SQLiteService {
     const fileName = 'catalog-v1500.json';
     const fallbackName = 'catalog-v1423.json';
     let catalog = null;
-    const isElectron = typeof window !== 'undefined' && window.require;
-    if (isElectron) {
+    const bridge = getElectronBridge();
+    if (bridge) {
       try {
-        const { ipcRenderer } = window.require('electron');
-        if (ipcRenderer && ipcRenderer.invoke) catalog = await ipcRenderer.invoke('catalog:read');
+        catalog = await bridge.invoke('catalog:read');
       } catch (e) {}
-      if (!catalog) {
+      if (!catalog && typeof window !== 'undefined' && window.require) {
         try {
           const fs = window.require('fs');
           const path = window.require('path');
@@ -456,10 +456,9 @@ class SQLiteService {
         return;
       }
 
-      const isElectron = typeof window !== 'undefined' && window.require;
+      const bridge = getElectronBridge();
       try {
-        const ipc = isElectron ? window.require('electron').ipcRenderer : null;
-        if (ipc) await ipc.invoke('db:backup', 'catalog-before-replace');
+        if (bridge) await bridge.invoke('db:backup', 'catalog-before-replace');
       } catch (e) {
         console.warn('Catalog backup warning:', e);
       }
@@ -647,6 +646,17 @@ class SQLiteService {
         amount REAL,
         reason TEXT,
         cashier_name TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS fixed_expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        amount REAL NOT NULL,
+        expense_month TEXT NOT NULL,
+        notes TEXT,
+        created_by TEXT,
+        created_at TEXT
       );
 
       CREATE TABLE IF NOT EXISTS system_license (
@@ -3060,6 +3070,85 @@ class SQLiteService {
     }
   }
 
+  // --- 4.a FIXED MONTHLY PHARMACY EXPENSES (Rent, Salaries, Electricity, etc.) ---
+
+  async getFixedExpenses(monthKey = '') {
+    await this.init();
+    const cleanMonth = String(monthKey || '').trim();
+    const sql = /^\d{4}-\d{2}$/.test(cleanMonth)
+      ? 'SELECT * FROM fixed_expenses WHERE expense_month = ? ORDER BY id DESC'
+      : 'SELECT * FROM fixed_expenses ORDER BY expense_month DESC, id DESC LIMIT 200';
+    const res = /^\d{4}-\d{2}$/.test(cleanMonth)
+      ? this.db.exec(sql, [cleanMonth])
+      : this.db.exec(sql);
+    return this._formatRows(res);
+  }
+
+  async addFixedExpense({ category = 'أخرى', title = '', amount = 0, expense_month = '', notes = '', created_by = '' } = {}) {
+    await this.init();
+    this._requirePermission('canViewReports');
+    const cleanTitle = String(title || '').trim();
+    const cleanCategory = String(category || 'أخرى').trim() || 'أخرى';
+    const parsedAmount = Number(amount);
+    if (!cleanTitle) {
+      throw new Error('يرجى إدخال بيان المصروف الثابت.');
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      throw new Error('قيمة المصروف الثابت يجب أن تكون أكبر من صفر.');
+    }
+    const cleanMonth = /^\d{4}-\d{2}$/.test(String(expense_month || '').trim())
+      ? String(expense_month).trim()
+      : new Date().toISOString().slice(0, 7);
+    const nowIso = new Date().toISOString();
+    const actorName = String(created_by || this._currentUser?.full_name || this._currentUser?.username || 'المدير');
+
+    const stmt = this.db.prepare(`
+      INSERT INTO fixed_expenses (category, title, amount, expense_month, notes, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run([cleanCategory, cleanTitle, Math.round(parsedAmount * 100) / 100, cleanMonth, String(notes || '').trim(), actorName, nowIso]);
+    stmt.free();
+
+    const insertedId = this._formatRows(this.db.exec('SELECT last_insert_rowid() AS id'))[0]?.id;
+    this._recordAuditLogInternal(
+      actorName,
+      'FIXED_EXPENSE_ADD',
+      'fixed_expenses',
+      String(insertedId || ''),
+      `إضافة مصروف ثابت [${cleanCategory} - ${cleanTitle}] لشهر ${cleanMonth} بقيمة ${parsedAmount.toFixed(2)} ج.م`
+    );
+    await this.flushToDisk();
+    return {
+      id: Number(insertedId),
+      category: cleanCategory,
+      title: cleanTitle,
+      amount: Math.round(parsedAmount * 100) / 100,
+      expense_month: cleanMonth,
+      notes: String(notes || '').trim(),
+      created_by: actorName,
+      created_at: nowIso
+    };
+  }
+
+  async deleteFixedExpense(id) {
+    await this.init();
+    this._requirePermission('canViewReports');
+    const safeId = Number(id);
+    if (!Number.isInteger(safeId) || safeId <= 0) {
+      throw new Error('معرف المصروف غير صالح.');
+    }
+    this.db.run('DELETE FROM fixed_expenses WHERE id = ?', [safeId]);
+    this._recordAuditLogInternal(
+      this._currentUser?.username || 'المدير',
+      'FIXED_EXPENSE_DELETE',
+      'fixed_expenses',
+      String(safeId),
+      `حذف مصروف ثابت #${safeId}`
+    );
+    await this.flushToDisk();
+    return { success: true };
+  }
+
   // --- 4.b CUSTOMER SALE REFUND & AUDIT LOG ---
 
   async getAllRefunds(limit = 200) {
@@ -3441,7 +3530,7 @@ class SQLiteService {
     await this.init();
     const offset = (Math.max(1, page) - 1) * pageSize;
     const res = this.db.exec(`
-      SELECT id, trade_name, trade_name_ar, barcode, stock_boxes, stock_strips, strips_per_box, price_box, price_strip, shelf, category
+      SELECT id, trade_name, trade_name_ar, barcode, stock_boxes, stock_strips, stock_units, strips_per_box, units_per_strip, price_box, price_strip, price_unit, shelf, category
       FROM medicines
       ORDER BY id ASC
       LIMIT ${pageSize} OFFSET ${offset}
@@ -3465,7 +3554,7 @@ class SQLiteService {
       let discrepancyCount = 0;
       let netDiffValue = 0;
 
-      const updateMedStmt = this.db.prepare('UPDATE medicines SET stock_boxes = ?, stock_strips = ? WHERE id = ?');
+      const updateMedStmt = this.db.prepare('UPDATE medicines SET stock_boxes = ?, stock_strips = ?, stock_units = ? WHERE id = ?');
 
       for (const item of items) {
         const medId = Number(item.id);
@@ -3473,37 +3562,48 @@ class SQLiteService {
 
         // Fetch current stock from the database directly
         const currentRows = this._formatRows(
-          this.db.exec(`SELECT stock_boxes, stock_strips, strips_per_box, price_box FROM medicines WHERE id = ${medId} LIMIT 1`)
+          this.db.exec(`SELECT stock_boxes, stock_strips, stock_units, strips_per_box, units_per_strip, price_box FROM medicines WHERE id = ${medId} LIMIT 1`)
         );
         if (currentRows.length === 0) continue;
 
         const currentMed = currentRows[0];
         const spb = Math.max(1, parseInt(currentMed.strips_per_box, 10) || 1);
+        const ups = Math.max(1, parseInt(currentMed.units_per_strip, 10) || 1);
+        const unitsPerBox = spb * ups;
         const priceBox = Number(currentMed.price_box) || 0;
 
         const rawActualBoxes = Number(item.actual_boxes);
         const rawActualStrips = Number(item.actual_strips != null ? item.actual_strips : 0);
+        const rawActualUnits = Number(item.actual_units != null ? item.actual_units : 0);
 
         if (!Number.isFinite(rawActualBoxes) || rawActualBoxes < 0 ||
-            !Number.isFinite(rawActualStrips) || rawActualStrips < 0) {
+            !Number.isFinite(rawActualStrips) || rawActualStrips < 0 ||
+            !Number.isFinite(rawActualUnits) || rawActualUnits < 0) {
           throw new Error(`قيم الجرد للصنف #${medId} غير صالحة (NaN أو سالبة).`);
         }
 
-        // Naturalize input actual count: convert strips into whole boxes if strips >= spb
-        const actualTotalStrips = Math.round((Math.floor(rawActualBoxes) * spb) + Math.floor(rawActualStrips));
-        const finalBoxes = Math.floor(actualTotalStrips / spb);
-        const finalStrips = actualTotalStrips % spb;
+        // Naturalize input actual count across all 3 tiers (boxes -> strips -> units)
+        const actualTotalUnits = Math.round(
+          (Math.floor(rawActualBoxes) * unitsPerBox) +
+          (Math.floor(rawActualStrips) * ups) +
+          Math.floor(rawActualUnits)
+        );
+        const finalBoxes = Math.floor(actualTotalUnits / unitsPerBox);
+        const remAfterBoxes = actualTotalUnits % unitsPerBox;
+        const finalStrips = Math.floor(remAfterBoxes / ups);
+        const finalUnits = remAfterBoxes % ups;
 
         const currentBoxes = Math.max(0, parseInt(currentMed.stock_boxes, 10) || 0);
         const currentStrips = Math.max(0, parseInt(currentMed.stock_strips, 10) || 0);
-        const currentTotalStrips = (currentBoxes * spb) + currentStrips;
+        const currentUnits = Math.max(0, parseInt(currentMed.stock_units, 10) || 0);
+        const currentTotalUnits = (currentBoxes * unitsPerBox) + (currentStrips * ups) + currentUnits;
 
-        const diffStrips = actualTotalStrips - currentTotalStrips;
-        if (diffStrips !== 0) {
+        const diffUnits = actualTotalUnits - currentTotalUnits;
+        if (diffUnits !== 0) {
           discrepancyCount++;
-          const diffBoxesEquiv = diffStrips / spb;
+          const diffBoxesEquiv = diffUnits / unitsPerBox;
           netDiffValue += diffBoxesEquiv * priceBox;
-          updateMedStmt.run([finalBoxes, finalStrips, medId]);
+          updateMedStmt.run([finalBoxes, finalStrips, finalUnits, medId]);
         }
       }
       updateMedStmt.free();
@@ -3701,11 +3801,9 @@ class SQLiteService {
 
     // Automatic SQLite Database Backup to offline backups folder
     try {
-      if (typeof window !== 'undefined' && window.require) {
-        const { ipcRenderer } = window.require('electron');
-        if (ipcRenderer && ipcRenderer.invoke) {
-          await ipcRenderer.invoke('db:backup', `shift_${shiftId}`);
-        }
+      const bridge = getElectronBridge();
+      if (bridge) {
+        await bridge.invoke('db:backup', `shift_${shiftId}`);
       }
     } catch (bkErr) {
       console.warn('Backup trigger error:', bkErr);

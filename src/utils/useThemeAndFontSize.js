@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getElectronBridge } from './electronBridge';
 
 const THEME_KEY = 'PHARMACY_APP_THEME_MODE';
 const FONT_SIZE_KEY = 'PHARMACY_APP_FONT_SIZE';
@@ -52,19 +53,11 @@ export function useThemeAndFontSize() {
       };
       const factor = zoomFactorMap[fontSize] || 1.0;
 
-      // Electron: native webContents zoom (crisp, scales the whole UI).
-      if (typeof window !== 'undefined' && window.require) {
-        try {
-          const { ipcRenderer, webFrame } = window.require('electron');
-          if (webFrame && typeof webFrame.setZoomFactor === 'function') {
-            webFrame.setZoomFactor(factor);
-          } else if (ipcRenderer) {
-            ipcRenderer.send('window:set-zoom-factor', factor);
-          }
-          return;
-        } catch (e) {
-          console.warn('Native zoom apply error:', e);
-        }
+      // Electron: native webContents zoom via secure preload bridge.
+      const bridge = getElectronBridge();
+      if (bridge && typeof bridge.setZoomFactor === 'function') {
+        bridge.setZoomFactor(factor);
+        return;
       }
 
       // Browser dev fallback: one CSS zoom only, never combined with native.

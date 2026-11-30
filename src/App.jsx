@@ -21,6 +21,7 @@ import { OpenShiftModal } from './components/OpenShiftModal';
 import { ConfirmHost } from './components/ConfirmDialog';
 import { checkLicenseStatus } from './utils/licenseManager';
 import { createClockGuard } from './utils/clockGuard';
+import { getElectronBridge } from './utils/electronBridge';
 import {
   initReportServer,
   readSettings,
@@ -453,16 +454,8 @@ export default function App() {
   useEffect(() => {
     const guard = createClockGuard({ toleranceMs: 2 * 60 * 1000 });
     let pendingResume = false;
-
-    let ipc = null;
-    try {
-      if (typeof window !== 'undefined' && window.require) {
-        ipc = window.require('electron').ipcRenderer;
-      }
-    } catch (_) {}
-
-    const onPowerResume = () => { pendingResume = true; };
-    if (ipc && ipc.on) ipc.on('power:resume', onPowerResume);
+    const bridge = getElectronBridge();
+    const offPowerResume = bridge ? bridge.on('power:resume', () => { pendingResume = true; }) : null;
 
     const tick = async () => {
       const res = guard.check({ allowForwardResume: pendingResume });
@@ -493,11 +486,14 @@ export default function App() {
     };
 
     const timer = setInterval(tick, 5000);
+    const onFocusOrVisible = () => { tick(); };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       clearInterval(timer);
-      if (ipc && ipc.removeListener) {
-        try { ipc.removeListener('power:resume', onPowerResume); } catch (_) {}
-      }
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      if (typeof offPowerResume === 'function') offPowerResume();
     };
   }, [licenseInfo?.status]);
 

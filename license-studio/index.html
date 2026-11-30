@@ -51,6 +51,7 @@
 <main class="shell">
   <nav class="tabs" id="tabs">
     <button class="tab active" data-view="issue">① إصدار ترخيص</button>
+    <button class="tab" data-view="reset-pass">🔑 إعادة تعيين الباسورد</button>
     <button class="tab" data-view="revoke">② إلغاء ترخيص</button>
     <button class="tab" data-view="revoked">③ الأجهزة الملغاة</button>
     <button class="tab" data-view="log">④ سجل التراخيص</button>
@@ -105,6 +106,44 @@
             <button class="btn primary" id="btnCopyIssue">نسخ المفتاح</button>
             <button class="btn ghost" id="btnIssueAgain">إصدار لجهاز آخر</button>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 🔑 RESET PASSWORD -->
+    <section class="view" data-view="reset-pass">
+      <div class="card">
+        <h2>إعادة تعيين كلمة مرور المدير (أوفلاين عبر واتساب)</h2>
+        <p class="hint">اطلب من الصيدلي الضغط على <b>«نسيت كلمة المرور؟»</b> في شاشة الدخول وإرسال كود الجهاز لك.</p>
+
+        <label>كود الجهاز</label>
+        <input id="resetMid" class="mono ltr" placeholder="EGYP-9B4C-D478-B27C" autocomplete="off" />
+
+        <label>مدة صلاحية الكود</label>
+        <select id="resetHours">
+          <option value="24" selected>24 ساعة (موصى به)</option>
+          <option value="6">6 ساعات</option>
+          <option value="48">48 ساعة</option>
+          <option value="72">72 ساعة</option>
+        </select>
+
+        <div class="row">
+          <button class="btn primary" id="btnResetPass">إصدار كود إعادة تعيين كلمة المرور</button>
+          <button class="btn ghost" id="btnResetClear">تفريغ</button>
+        </div>
+        <div id="resetMsg" class="msg"></div>
+
+        <div id="resetResult" class="result hidden">
+          <div class="result-head">
+            <span class="chip ok">كود إعادة تعيين جاهز ✓</span>
+            <span class="chip soft" id="resetMeta"></span>
+          </div>
+          <textarea id="resetToken" class="mono ltr token" readonly></textarea>
+          <div class="row">
+            <button class="btn primary" id="btnCopyReset">نسخ الكود وإرساله واتساب</button>
+            <button class="btn ghost" id="btnResetAgain">إصدار لجهاز آخر</button>
+          </div>
+          <p class="hint">يعمل لمرة واحدة فقط وعلى هذا الجهاز فقط وينتهي تلقائياً بعد المدة المحددة.</p>
         </div>
       </div>
     </section>

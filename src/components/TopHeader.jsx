@@ -3,6 +3,7 @@ import { Minus, Square, X, Clock, Calendar, CheckCircle2, Wifi, WifiOff, Cloud, 
 import { useThemeAndFontSize } from '../utils/useThemeAndFontSize';
 import { sqliteService } from '../db/sqliteService';
 import { getPharmacyName, getPharmacyBranch, PHARMACY_IDENTITY_EVENT } from '../utils/pharmacyIdentity';
+import { getElectronBridge } from '../utils/electronBridge';
 
 // Injected at build time from package.json so the header can never drift from
 // the real release version again.
@@ -180,10 +181,8 @@ export function TopHeader({
 
   const sendWindowCommand = (channel) => {
     try {
-      if (typeof window !== 'undefined' && window.require) {
-        const { ipcRenderer } = window.require('electron');
-        ipcRenderer.send(channel);
-      }
+      const bridge = getElectronBridge();
+      if (bridge) bridge.send(channel);
     } catch (e) {}
   };
 
