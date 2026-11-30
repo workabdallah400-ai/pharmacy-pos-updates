@@ -151,7 +151,7 @@ export async function checkLicenseStatus() {
     if (lastRecorded) {
       const lastMs = parseInt(lastRecorded, 10);
       if (!isNaN(lastMs)) {
-        if (nowMs < lastMs - (15 * 60 * 1000)) {
+        if (nowMs < lastMs - (2 * 60 * 1000)) {
           clockTampered = true;
         }
         highWaterMs = Math.max(lastMs, nowMs);

@@ -207,9 +207,14 @@ export function ActivationScreen({
           ) : isClockTamper ? (
             <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-start gap-3 shadow-lg shadow-rose-950/30">
               <AlertOctagon className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-              <p className="text-xs font-bold text-rose-200 leading-relaxed text-right">
-                ⛔ تنبيه أمني: تم اكتشاف تلاعب أو تقديم/تأخير في وقت وتاريخ الجهاز لتخطي الترخيص!
-              </p>
+              <div className="space-y-1 text-right">
+                <p className="text-xs font-black text-rose-200 leading-relaxed">
+                  ⛔ تم تغيير الوقت، لازم ترجع الوقت للأصل!
+                </p>
+                <p className="text-[11px] text-rose-300/90 leading-relaxed">
+                  أعد ضبط ساعة وتاريخ الويندوز إلى الوقت الصحيح وسيعود البرنامج للعمل تلقائياً.
+                </p>
+              </div>
             </div>
           ) : (
             <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">

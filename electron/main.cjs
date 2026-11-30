@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const backupRestore = require('./backupRestore.cjs');
@@ -965,6 +965,13 @@ ipcMain.handle('backup:save-json', async (event, options = {}) => {
 app.whenReady().then(() => {
   createWindow();
   startEmbeddedReportServer();
+  try {
+    powerMonitor.on('resume', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('power:resume');
+      }
+    });
+  } catch (_) {}
   // Defer 81MB installer staging so it never slows down initial window paint on HDDs
   setTimeout(() => {
     stageBundledUpdateFeed();

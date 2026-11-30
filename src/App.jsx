@@ -20,6 +20,7 @@ import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScree
 import { OpenShiftModal } from './components/OpenShiftModal';
 import { ConfirmHost } from './components/ConfirmDialog';
 import { checkLicenseStatus } from './utils/licenseManager';
+import { createClockGuard } from './utils/clockGuard';
 import {
   initReportServer,
   readSettings,
@@ -403,6 +404,7 @@ export default function App() {
   // Startup License & Activation Guard State
   const [licenseInfo, setLicenseInfo] = useState(null);
   const [isCheckingLicense, setIsCheckingLicense] = useState(true);
+  const [liveClockTamper, setLiveClockTamper] = useState(null);
   const [settingsInitialTab, setSettingsInitialTab] = useState(() => resolveDeepLinkSettingsTab() || 'receipt');
   const [setupState, setSetupState] = useState(null);
   const [isCheckingSetup, setIsCheckingSetup] = useState(true);
@@ -444,6 +446,60 @@ export default function App() {
     verifyLicense();
     return () => { isCurrent = false; };
   }, []);
+
+  // Live In-Session Clock Tamper Guard: checks every 5s (and on CLOCK_TAMPER)
+  // Detects any sudden forward or backward clock change while open, locks the UI
+  // with "تم تغيير الوقت، لازم ترجع الوقت للأصل", and auto-unlocks when restored.
+  useEffect(() => {
+    const guard = createClockGuard({ toleranceMs: 2 * 60 * 1000 });
+    let pendingResume = false;
+
+    let ipc = null;
+    try {
+      if (typeof window !== 'undefined' && window.require) {
+        ipc = window.require('electron').ipcRenderer;
+      }
+    } catch (_) {}
+
+    const onPowerResume = () => { pendingResume = true; };
+    if (ipc && ipc.on) ipc.on('power:resume', onPowerResume);
+
+    const tick = async () => {
+      const res = guard.check({ allowForwardResume: pendingResume });
+      pendingResume = false;
+
+      if (!res.ok && res.tampered) {
+        setLiveClockTamper({
+          reason: res.reason,
+          expectedWallMs: res.expectedWallMs,
+          currentWallMs: Date.now()
+        });
+        return;
+      }
+
+      if (res.recovered) {
+        setLiveClockTamper(null);
+      }
+
+      // If startup hit CLOCK_TAMPER, re-check once the clock is fixed
+      if (licenseInfo && licenseInfo.status === 'CLOCK_TAMPER') {
+        try {
+          const fresh = await checkLicenseStatus();
+          if (fresh && fresh.status !== 'CLOCK_TAMPER') {
+            setLicenseInfo(fresh);
+          }
+        } catch (_) {}
+      }
+    };
+
+    const timer = setInterval(tick, 5000);
+    return () => {
+      clearInterval(timer);
+      if (ipc && ipc.removeListener) {
+        try { ipc.removeListener('power:resume', onPowerResume); } catch (_) {}
+      }
+    };
+  }, [licenseInfo?.status]);
 
   const [pharmacyName, setPharmacyName] = useState(() => {
     try {
@@ -758,6 +814,47 @@ export default function App() {
         </div>
         <div className="text-base font-bold text-white mb-1">صيدليتي - نقاط البيع الذكية</div>
         <div className="text-xs text-teal-400 font-medium">جارٍ فحص ترخيص وحماية النظام...</div>
+      </div>
+    );
+  }
+
+  // 1b. Live Clock Tamper Lock Screen (auto-unlocks once Windows clock returns to original)
+  if (liveClockTamper) {
+    const fmt = (ms) => {
+      try {
+        return new Date(ms).toLocaleString('ar-EG', {
+          year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit'
+        });
+      } catch (_) {
+        return new Date(ms).toISOString();
+      }
+    };
+    return (
+      <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-100 p-4" dir="rtl">
+        <div className="max-w-md w-full bg-[#111A2B] border border-rose-500/40 rounded-3xl p-7 text-center space-y-4 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center mx-auto text-3xl">
+            ⛔
+          </div>
+          <h2 className="text-xl font-black text-white">تم تغيير الوقت، لازم ترجع الوقت للأصل</h2>
+          <p className="text-xs text-rose-200 leading-relaxed font-semibold">
+            تم إيقاف البرنامج مؤقتاً لحماية الفواتير والورديات والتراخيص من تعديل ساعة الجهاز.
+            أعد ضبط ساعة الويندوز إلى الوقت الأصلي وسيعمل البرنامج تلقائياً فوراً.
+          </p>
+          <div className="bg-[#0B1220] border border-[#23324D] rounded-2xl p-3.5 text-xs space-y-2 text-right">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">الوقت المتوقع الصحيح:</span>
+              <span className="font-mono font-bold text-emerald-400" dir="ltr">{fmt(liveClockTamper.expectedWallMs)}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">وقت الجهاز الحالي:</span>
+              <span className="font-mono font-bold text-rose-400" dir="ltr">{fmt(liveClockTamper.currentWallMs)}</span>
+            </div>
+          </div>
+          <div className="text-[11px] text-teal-400 font-bold">
+            🔄 جاري مراقبة الساعة تلقائياً — بمجرد إرجاع الوقت للأصل سيُفتح البرنامج...
+          </div>
+        </div>
       </div>
     );
   }
