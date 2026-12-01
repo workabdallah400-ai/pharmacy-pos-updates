@@ -4,6 +4,8 @@
  * Runs in Node.js, Electron, and modern browsers offline.
  */
 
+import { verifyEd25519ViaBridge } from './electronBridge.js';
+
 /**
  * Base64URL string helpers (RFC 4648).
  */
@@ -165,7 +167,13 @@ async function verifyEd25519Signature(jwkPublicKey, signatureBytes, messageBytes
     }
   }
 
-  // 2. Node.js or Electron require('crypto') fallback
+  // 2. Electron preload bridge fallback (for Electron 22 / Chromium 108 with contextIsolation: true)
+  const bridgeResult = verifyEd25519ViaBridge(jwkPublicKey, signatureBytes, messageBytes);
+  if (bridgeResult !== null) {
+    return bridgeResult;
+  }
+
+  // 3. Node.js or legacy Electron require('crypto') fallback
   let nodeCrypto = null;
   if (typeof window !== 'undefined' && window.require) {
     try { nodeCrypto = window.require('crypto'); } catch (e) {}

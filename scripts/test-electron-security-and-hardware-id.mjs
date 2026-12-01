@@ -25,6 +25,7 @@ async function main() {
     const src = fs.readFileSync(path.join(process.cwd(), 'electron', 'main.cjs'), 'utf8');
     assert.match(src, /nodeIntegration:\s*false/, 'main.cjs must set nodeIntegration: false');
     assert.match(src, /contextIsolation:\s*true/, 'main.cjs must set contextIsolation: true');
+    assert.match(src, /sandbox:\s*false/, 'main.cjs must set sandbox: false so preload.cjs can load hardwareId.cjs & crypto');
     assert.match(src, /preload:\s*path\.join\(__dirname,\s*['"]preload\.cjs['"]\)/, 'main.cjs must attach electron/preload.cjs');
   });
 
@@ -36,7 +37,10 @@ async function main() {
     assert.match(src, /ALLOWED_INVOKE_CHANNELS/);
     assert.match(src, /ALLOWED_SEND_CHANNELS/);
     assert.match(src, /ALLOWED_ON_CHANNELS/);
+    assert.match(src, /backup:restore-progress/);
+    assert.match(src, /removeListener\s*\(/);
     assert.match(src, /getHardwareMachineId/);
+    assert.match(src, /verifyEd25519/);
   });
 
   await runTest('electron/hardwareId.cjs computes deterministic EGYP-XXXX-YYYY-ZZZZ from real hardware signals and ignores VPN/VM MACs', () => {
@@ -81,6 +85,68 @@ async function main() {
     assert.equal(fs.existsSync(bridgePath), true, 'src/utils/electronBridge.js must exist');
     const lmSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'utils', 'licenseManager.js'), 'utf8');
     assert.match(lmSrc, /getHardwareMachineId|pharmacyElectron/, 'licenseManager must read hardware Machine ID from preload bridge');
+  });
+
+  await runTest('verifyLicenseToken works in Electron 22 + contextIsolation (Chromium 108 without WebCrypto Ed25519) via preload verifyEd25519', async () => {
+    const nodeCrypto = require('node:crypto');
+    const studioCore = require('../license-studio/core.cjs');
+    const { verifyLicenseToken } = await import('../src/utils/licenseToken.js');
+
+    const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ed25519');
+    const pubJwk = publicKey.export({ format: 'jwk' });
+    const machineId = 'EGYP-1A2B-3C4D-5E6F';
+    const issued = studioCore.issueLicense(privateKey, { mid: machineId, type: 'LIFETIME' });
+
+    const prevWindow = globalThis.window;
+    const prevCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    try {
+      // Simulate Electron 22 (Chromium 108): subtle.importKey rejects Ed25519, window.require is undefined
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        value: {
+          subtle: {
+            async importKey() {
+              throw new Error('NotSupportedError: Ed25519 is not supported in Chromium 108');
+            },
+            async verify() {
+              throw new Error('NotSupportedError');
+            }
+          }
+        }
+      });
+      globalThis.window = {
+        crypto: globalThis.crypto,
+        pharmacyElectron: {
+          isElectron: true,
+          verifyEd25519(jwk, sigBytes, msgBytes) {
+            const pk = nodeCrypto.createPublicKey({ key: jwk, format: 'jwk' });
+            return nodeCrypto.verify(null, Buffer.from(msgBytes), pk, Buffer.from(sigBytes));
+          }
+        }
+      };
+
+      const verified = await verifyLicenseToken(issued.token, {
+        machineId,
+        publicKeys: { [issued.payload.kid]: pubJwk }
+      });
+      assert.equal(verified.payload.mid, machineId);
+      assert.equal(verified.payload.typ, 'LIFETIME');
+
+      // Tampered token must still fail
+      const parts = issued.token.split('.');
+      const badSig = parts[2].slice(0, -2) + (parts[2].endsWith('AA') ? 'BB' : 'AA');
+      await assert.rejects(
+        verifyLicenseToken(`${parts[0]}.${parts[1]}.${badSig}`, {
+          machineId,
+          publicKeys: { [issued.payload.kid]: pubJwk }
+        }),
+        /التوقيع الرقمي/
+      );
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+      if (prevCryptoDesc) Object.defineProperty(globalThis, 'crypto', prevCryptoDesc);
+    }
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

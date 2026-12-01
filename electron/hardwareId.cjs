@@ -7,9 +7,9 @@
  *  - Physical network adapter MAC addresses (ignoring VM/VPN/virtual adapters)
  *  - Fallback OS hostname + arch
  */
-const crypto = require('node:crypto');
-const os = require('node:os');
-const { execFileSync } = require('node:child_process');
+const crypto = require('crypto');
+const os = require('os');
+const { execFileSync } = require('child_process');
 
 const VIRTUAL_ADAPTER_PATTERNS = [
   'vmware', 'virtualbox', 'vbox', 'hyper-v', 'vethernet',

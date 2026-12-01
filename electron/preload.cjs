@@ -5,6 +5,7 @@
  * are exposed to the React renderer via `window.pharmacyElectron`.
  */
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const crypto = require('crypto');
 const { getHardwareMachineId } = require('./hardwareId.cjs');
 
 const ALLOWED_INVOKE_CHANNELS = new Set([
@@ -48,8 +49,26 @@ const ALLOWED_ON_CHANNELS = new Set([
   'app:update-status',
   'report:tunnel-url',
   'report:tunnel-download',
+  'backup:restore-progress',
   'power:resume'
 ]);
+
+const channelListenerMaps = new Map();
+
+function getWrappedListener(channel, listener, create = false) {
+  let map = channelListenerMaps.get(channel);
+  if (!map && create) {
+    map = new WeakMap();
+    channelListenerMaps.set(channel, map);
+  }
+  if (!map) return null;
+  let wrapped = map.get(listener);
+  if (!wrapped && create) {
+    wrapped = (_event, ...args) => listener(_event, ...args);
+    map.set(listener, wrapped);
+  }
+  return wrapped || null;
+}
 
 let cachedHwId = '';
 try {
@@ -76,11 +95,18 @@ contextBridge.exposeInMainWorld('pharmacyElectron', {
   },
   on(channel, listener) {
     if (!ALLOWED_ON_CHANNELS.has(channel) || typeof listener !== 'function') return () => {};
-    const wrapped = (_event, ...args) => listener(_event, ...args);
+    const wrapped = getWrappedListener(channel, listener, true);
     ipcRenderer.on(channel, wrapped);
     return () => {
       try { ipcRenderer.removeListener(channel, wrapped); } catch (_) {}
     };
+  },
+  removeListener(channel, listener) {
+    if (!ALLOWED_ON_CHANNELS.has(channel) || typeof listener !== 'function') return;
+    const wrapped = getWrappedListener(channel, listener, false);
+    if (wrapped) {
+      try { ipcRenderer.removeListener(channel, wrapped); } catch (_) {}
+    }
   },
   setZoomFactor(factor) {
     try {
@@ -89,5 +115,18 @@ contextBridge.exposeInMainWorld('pharmacyElectron', {
   },
   getHardwareMachineId() {
     return cachedHwId;
+  },
+  verifyEd25519(jwkPublicKey, signatureBytes, messageBytes) {
+    try {
+      if (!jwkPublicKey || jwkPublicKey.kty !== 'OKP' || jwkPublicKey.crv !== 'Ed25519' || !jwkPublicKey.x) {
+        return false;
+      }
+      const pubKey = crypto.createPublicKey({ key: jwkPublicKey, format: 'jwk' });
+      const sigBuf = Buffer.from(signatureBytes);
+      const msgBuf = Buffer.from(messageBytes);
+      return Boolean(crypto.verify(null, msgBuf, pubKey, sigBuf));
+    } catch (_) {
+      return false;
+    }
   }
 });

@@ -54,3 +54,19 @@ export function getHardwareMachineId() {
   } catch (_) {}
   return '';
 }
+
+/**
+ * Verify an Ed25519 signature via the Electron preload bridge (needed on
+ * Electron 22 / Chromium 108 where WebCrypto Ed25519 is unsupported and
+ * `contextIsolation: true` disables `window.require`).
+ * Returns `true`/`false` when handled by Electron preload, or `null` otherwise.
+ */
+export function verifyEd25519ViaBridge(jwkPublicKey, signatureBytes, messageBytes) {
+  try {
+    const bridge = getElectronBridge();
+    if (bridge && typeof bridge.verifyEd25519 === 'function') {
+      return Boolean(bridge.verifyEd25519(jwkPublicKey, signatureBytes, messageBytes));
+    }
+  } catch (_) {}
+  return null;
+}

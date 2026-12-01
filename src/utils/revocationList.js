@@ -4,6 +4,7 @@
  */
 
 import { base64UrlEncode, base64UrlDecodeToBytes } from './licenseToken.js';
+import { verifyEd25519ViaBridge } from './electronBridge.js';
 
 /**
  * Builds canonical Revocation List payload.
@@ -103,6 +104,13 @@ export async function verifyRevocationList(listJsonOrObj, publicKeys = {}) {
       const cryptoKey = await subtle.importKey('jwk', pubJwk, { name: 'Ed25519' }, false, ['verify']);
       valid = await subtle.verify({ name: 'Ed25519' }, cryptoKey, sigBytes, msgBytes);
     } catch (e) {}
+  }
+
+  if (!valid) {
+    const bridgeResult = verifyEd25519ViaBridge(pubJwk, sigBytes, msgBytes);
+    if (bridgeResult !== null) {
+      valid = bridgeResult;
+    }
   }
 
   if (!valid && typeof process !== 'undefined' && process.versions && process.versions.node) {
