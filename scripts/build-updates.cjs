@@ -67,12 +67,15 @@ const yml = [
 ].join('\n');
 fs.writeFileSync(path.join(outDir, 'latest.yml'), yml, 'utf8');
 
+const mandatory = pkg.mandatoryUpdate === true || process.env.MANDATORY_UPDATE === '1';
+
 const json = {
   version,
   url: publishedName,
   sha512,
   size: buffer.length,
   releaseDate,
+  mandatory: Boolean(mandatory),
   notes: `الإصدار ${version}`
 };
 fs.writeFileSync(path.join(outDir, 'latest.json'), JSON.stringify(json, null, 2), 'utf8');

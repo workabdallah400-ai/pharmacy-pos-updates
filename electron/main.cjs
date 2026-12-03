@@ -186,9 +186,26 @@ let updateState = {
   version: null,
   currentVersion: '',
   progress: 0,
+  mandatory: false,
   message: '',
   feedUrl: 'github:workabdallah400-ai/pharmacy-pos-updates'
 };
+
+function isMandatoryReleaseInfo(info) {
+  if (!info) return false;
+  if (info.mandatory === true) return true;
+  const notes = info.releaseNotes;
+  const hasMarker = (text) =>
+    typeof text === 'string' &&
+    (text.includes('MANDATORY_UPDATE') || text.includes('تحديث إجباري'));
+  if (typeof notes === 'string') return hasMarker(notes);
+  if (Array.isArray(notes)) {
+    return notes.some((entry) =>
+      typeof entry === 'string' ? hasMarker(entry) : hasMarker(entry && entry.note)
+    );
+  }
+  return false;
+}
 
 function getAutoUpdater() {
   if (autoUpdater) return autoUpdater;
@@ -200,7 +217,7 @@ function getAutoUpdater() {
     updater.logger = null;
 
     updater.on('checking-for-update', () => {
-      updateState = { ...updateState, status: 'checking', message: 'جاري البحث عن تحديث...' };
+      updateState = { ...updateState, status: 'checking', mandatory: false, message: 'جاري البحث عن تحديث...' };
       broadcastUpdateState();
     });
     updater.on('update-available', (info) => {
@@ -208,6 +225,7 @@ function getAutoUpdater() {
         ...updateState,
         status: 'available',
         version: info && info.version ? info.version : null,
+        mandatory: isMandatoryReleaseInfo(info),
         message: `يتوفر إصدار ${info && info.version ? info.version : ''}`
       };
       broadcastUpdateState();
@@ -217,7 +235,7 @@ function getAutoUpdater() {
       } catch (e) {}
     });
     updater.on('update-not-available', () => {
-      updateState = { ...updateState, status: 'not-available', message: 'أنت على آخر إصدار' };
+      updateState = { ...updateState, status: 'not-available', mandatory: false, message: 'أنت على آخر إصدار' };
       broadcastUpdateState();
     });
     updater.on('download-progress', (progress) => {
@@ -234,6 +252,7 @@ function getAutoUpdater() {
         ...updateState,
         status: 'downloaded',
         version: info && info.version ? info.version : updateState.version,
+        mandatory: isMandatoryReleaseInfo(info) || Boolean(updateState.mandatory),
         progress: 100,
         message: 'التحديث جاهز — جارٍ تثبيته وإعادة تشغيل البرنامج'
       };
@@ -320,11 +339,12 @@ ipcMain.handle('app:version', async () => {
 async function performUpdateCheck() {
   updateState.currentVersion = app.getVersion();
   if (!app.isPackaged) {
-    return { available: false, reason: 'dev', version: app.getVersion() };
+    return { available: false, mandatory: false, reason: 'dev', version: app.getVersion() };
   }
   if (updateState.status === 'downloading' || updateState.status === 'downloaded') {
     return {
       available: true,
+      mandatory: Boolean(updateState.mandatory),
       version: updateState.version,
       currentVersion: app.getVersion(),
       reason: 'busy'
@@ -333,6 +353,7 @@ async function performUpdateCheck() {
   if (updateCheckInFlight) {
     return {
       available: updateState.status === 'available',
+      mandatory: Boolean(updateState.mandatory),
       version: updateState.version,
       currentVersion: app.getVersion(),
       reason: 'already-checking'
@@ -341,7 +362,7 @@ async function performUpdateCheck() {
 
   const updater = getAutoUpdater();
   if (!updater) {
-    return { available: false, reason: 'unavailable', version: app.getVersion() };
+    return { available: false, mandatory: false, reason: 'unavailable', version: app.getVersion() };
   }
 
   updateCheckInFlight = true;
@@ -350,6 +371,7 @@ async function performUpdateCheck() {
     currentVersion: app.getVersion(),
     feedUrl: 'github:workabdallah400-ai/pharmacy-pos-updates',
     status: 'checking',
+    mandatory: false,
     message: 'جاري البحث عن آخر إصدار على GitHub...'
   };
   broadcastUpdateState();
@@ -361,14 +383,16 @@ async function performUpdateCheck() {
     const result = await updater.checkForUpdates();
     const info = result && result.updateInfo ? result.updateInfo : null;
     const available = !!(info && info.version && info.version !== app.getVersion());
+    const mandatory = available ? isMandatoryReleaseInfo(info) : false;
     updateState = {
       ...updateState,
       status: available ? 'available' : 'not-available',
       version: info ? info.version : null,
+      mandatory,
       message: available ? `يتوفر إصدار ${info.version}` : 'أنت على آخر إصدار من GitHub'
     };
     broadcastUpdateState();
-    return { available, version: info ? info.version : null, currentVersion: app.getVersion() };
+    return { available, mandatory: updateState.mandatory, version: info ? info.version : null, currentVersion: app.getVersion() };
   } catch (err) {
     updateState = {
       ...updateState,
@@ -376,7 +400,7 @@ async function performUpdateCheck() {
       message: (err && err.message) || 'فشل التحقق من تحديثات GitHub'
     };
     broadcastUpdateState();
-    return { available: false, reason: 'error', error: err.message, version: app.getVersion() };
+    return { available: false, mandatory: updateState.mandatory, reason: 'error', error: err.message, version: app.getVersion() };
   } finally {
     updateCheckInFlight = false;
   }

@@ -17,8 +17,11 @@ const files = [
   path.join(root, 'server', 'updates', `PharmacyPOS-Setup-v${version}.exe`)
 ];
 
+const isMandatory = pkg.mandatoryUpdate === true || process.env.MANDATORY_UPDATE === '1';
+
 const releaseBody = [
   `## إصدار PharmacyPOS ${tag}`,
+  ...(isMandatory ? ['', '<!-- MANDATORY_UPDATE -->', '**تنبيه:** هذا تحديث إجباري.'] : []),
   '',
   '### أبرز التحسينات والإصلاحات:',
   '- **حفظ فوري ضد انقطاع الكهرباء (`fsync`):** حفظ وتفريغ فوري على القرص لكل عملية بيع أو مرتجع أو شراء أو وردية قبل إظهار رسالة النجاح.',

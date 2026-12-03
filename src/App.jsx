@@ -217,7 +217,12 @@ export default function App() {
       if (!cancelled && res && res.available) {
         setUpdateBanner((prev) => {
           if (prev && (prev.stage === 'downloading' || prev.stage === 'installing')) return prev;
-          return { version: res.version, stage: 'available', progress: 0 };
+          return {
+            version: res.version,
+            mandatory: Boolean(res.mandatory),
+            stage: 'available',
+            progress: 0
+          };
         });
       }
     };
@@ -233,7 +238,12 @@ export default function App() {
       if (payload.status === 'available') {
         setUpdateBanner((prev) => {
           if (prev && (prev.stage === 'downloading' || prev.stage === 'installing')) return prev;
-          return { version: payload.version, stage: 'available', progress: 0 };
+          return {
+            version: payload.version,
+            mandatory: Boolean(payload.mandatory),
+            stage: 'available',
+            progress: 0
+          };
         });
       } else if (payload.status === 'downloading') {
         setUpdateBanner((prev) => (
@@ -263,18 +273,20 @@ export default function App() {
 
   const handleApplyUpdate = async () => {
     const version = updateBanner?.version;
-    setUpdateBanner({ version, stage: 'downloading', progress: 0 });
+    const mandatory = Boolean(updateBanner?.mandatory);
+    setUpdateBanner({ version, mandatory, stage: 'downloading', progress: 0 });
     const res = await downloadUpdate();
     if (!res || !res.success) {
       setUpdateBanner({
         version,
+        mandatory,
         stage: 'error',
         progress: 0,
         error: (res && res.error) || 'تعذر تحميل التحديث. تأكد من اتصال الإنترنت وحاول مرة أخرى.'
       });
       return;
     }
-    setUpdateBanner({ version, stage: 'installing', progress: 100 });
+    setUpdateBanner({ version, mandatory, stage: 'installing', progress: 100 });
     await installUpdate();
   };
 
@@ -303,7 +315,9 @@ export default function App() {
             ? 'جارٍ تحميل التحديث...'
             : updateBanner.stage === 'error'
             ? 'تعذر إتمام التحديث'
-            : 'تحديث إجباري متوفر'}
+            : updateBanner.mandatory === true
+            ? `تحديث إجباري متوفر${updateBanner.version ? ` (الإصدار v${updateBanner.version})` : ''}`
+            : `تحديث جديد متوفر${updateBanner.version ? ` (الإصدار v${updateBanner.version})` : ''}`}
         </h2>
 
         <p className="text-xs text-slate-400 mt-2 leading-relaxed">
@@ -313,7 +327,9 @@ export default function App() {
             ? `يتم تحميل الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} ثم تثبيته وإعادة تشغيل البرنامج تلقائياً.`
             : updateBanner.stage === 'error'
             ? updateBanner.error
-            : `الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} متاح الآن ويجب تثبيته للمتابعة. اضغط زر التحديث وسيتم التحميل والتثبيت وإعادة التشغيل تلقائياً.`}
+            : updateBanner.mandatory === true
+            ? `الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} متاح الآن ويجب تثبيته للمتابعة. اضغط زر التحديث وسيتم التحميل والتثبيت وإعادة التشغيل تلقائياً.`
+            : `الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} متاح الآن. اضغط زر التحديث وسيتم التحميل والتثبيت وإعادة التشغيل تلقائياً.`}
         </p>
 
         {updateBanner.stage === 'downloading' && (
@@ -332,14 +348,25 @@ export default function App() {
 
         <div className="flex items-center justify-center gap-2 mt-5">
           {updateBanner.stage === 'available' && (
-            <button
-              type="button"
-              onClick={handleApplyUpdate}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-bold flex items-center gap-2"
-            >
-              <Download className="w-4 h-4" />
-              تحديث الآن
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleApplyUpdate}
+                className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-bold flex items-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                تحديث الآن
+              </button>
+              {updateBanner.mandatory !== true && (
+                <button
+                  type="button"
+                  onClick={() => setUpdateBanner(null)}
+                  className="px-4 py-2.5 rounded-xl bg-[#0B1220] border border-[#23324D] hover:border-slate-400 text-slate-300 text-xs font-bold"
+                >
+                  لاحقاً
+                </button>
+              )}
+            </>
           )}
           {updateBanner.stage === 'error' && (
             <>

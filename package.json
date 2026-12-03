@@ -1,7 +1,8 @@
 {
   "name": "pharmacy-pos-ui",
   "private": true,
-  "version": "1.5.13",
+  "version": "1.5.14",
+  "mandatoryUpdate": true,
   "type": "module",
   "description": "PharmacyPOS — نظام إدارة صيدليات ونقاط بيع بواجهة عربية مع تقارير ورديات ذكية",
   "author": "PharmacyPOS",
