@@ -59,10 +59,11 @@ export function base64UrlDecodeToStr(str) {
 
 /**
  * Builds canonical JSON payload with fixed key ordering and no spaces.
- * Order: v, kid, lid, mid, typ, iat, exp
+ * Order: v, kid, lid, mid, typ, iat, exp [, rkh]
  */
-export function buildPayload({ kid, lid, mid, typ, iat, exp = null }) {
+export function buildPayload({ kid, lid, mid, typ, iat, exp = null, rkh = '' }) {
   const cleanMid = String(mid || '').trim().toUpperCase();
+  const cleanRkh = String(rkh || '').trim();
   const canonicalObj = {
     v: 2,
     kid: String(kid || '').trim(),
@@ -72,14 +73,71 @@ export function buildPayload({ kid, lid, mid, typ, iat, exp = null }) {
     iat: Math.floor(Number(iat) || (Date.now() / 1000)),
     exp: exp === null || exp === undefined ? null : Math.floor(Number(exp))
   };
+  const keys = ['v', 'kid', 'lid', 'mid', 'typ', 'iat', 'exp'];
+  if (cleanRkh) {
+    canonicalObj.rkh = cleanRkh;
+    keys.push('rkh');
+  }
 
   // Fixed order stringify
-  const canonicalStr = JSON.stringify(canonicalObj, ['v', 'kid', 'lid', 'mid', 'typ', 'iat', 'exp']);
+  const canonicalStr = JSON.stringify(canonicalObj, keys);
   return {
     payloadObj: canonicalObj,
     canonicalStr,
     payloadBase64Url: base64UrlEncode(canonicalStr)
   };
+}
+
+/**
+ * Computes the SHA-256 hex digest of a pharmacy's password recovery code
+ * bound to its canonical machine ID.
+ * Must match license-studio/core.cjs hashRecoveryCode().
+ */
+export async function computeRecoveryCodeHash(machineId, recoveryCode) {
+  const cleanMid = String(machineId || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const cleanCode = String(recoveryCode || '').trim();
+  if (!cleanMid || !cleanCode) return '';
+
+  const input = 'PHARMACYPOS-RKH:' + cleanMid + ':' + cleanCode;
+  const bytes = (typeof TextEncoder !== 'undefined')
+    ? new TextEncoder().encode(input)
+    : Buffer.from(input, 'utf8');
+
+  const subtle = (typeof crypto !== 'undefined' && crypto.subtle)
+    ? crypto.subtle
+    : (typeof window !== 'undefined' && window.crypto && window.crypto.subtle)
+    ? window.crypto.subtle
+    : null;
+
+  if (subtle && typeof subtle.digest === 'function') {
+    try {
+      const digestBuf = await subtle.digest('SHA-256', bytes);
+      const u8 = new Uint8Array(digestBuf);
+      let hex = '';
+      for (let i = 0; i < u8.length; i++) {
+        hex += u8[i].toString(16).padStart(2, '0');
+      }
+      return hex;
+    } catch (e) {
+      // Fall through to node:crypto fallback
+    }
+  }
+
+  let nodeCrypto = null;
+  if (typeof window !== 'undefined' && window.require) {
+    try { nodeCrypto = window.require('crypto'); } catch (e) {}
+  }
+  if (!nodeCrypto && typeof process !== 'undefined' && process.versions && process.versions.node) {
+    try {
+      nodeCrypto = (await import('node:crypto')).default;
+    } catch (e) {}
+  }
+
+  if (nodeCrypto && typeof nodeCrypto.createHash === 'function') {
+    return nodeCrypto.createHash('sha256').update(input, 'utf8').digest('hex');
+  }
+
+  throw new Error('No SHA-256 provider available.');
 }
 
 /**
@@ -211,7 +269,7 @@ async function verifyEd25519Signature(jwkPublicKey, signatureBytes, messageBytes
  *  2. kid is known in publicKeys map.
  *  3. Signature is cryptographically valid Ed25519.
  *  4. mid matches this machine ID (case-insensitive, normalized).
- *  5. typ is one of allowed types (LIFETIME, TIMED, REVOKE, RESET_PIN).
+ *  5. typ is one of allowed types (LIFETIME, TIMED, REVOKE).
  *  6. iat is not in the future by more than 24 hours (clock drift tolerance).
  *  7. If typ is TIMED: exp exists and now < exp.
  *  8. lid is not in revokedLids set.
@@ -250,7 +308,7 @@ export async function verifyLicenseToken(token, {
   }
 
   // 5. Allowed type check
-  const ALLOWED_TYPES = ['LIFETIME', 'TIMED', 'REVOKE', 'RESET_PIN'];
+  const ALLOWED_TYPES = ['LIFETIME', 'TIMED', 'REVOKE'];
   if (!ALLOWED_TYPES.includes(payload.typ)) {
     throw new Error(`نوع الترخيص (${payload.typ}) غير معروف.`);
   }
@@ -265,22 +323,14 @@ export async function verifyLicenseToken(token, {
     throw new Error('تاريخ إصدار الترخيص يقع في المستقبل! تأكد من ضبط ساعة الجهاز.');
   }
 
-  // 7. Expiry check for TIMED and RESET_PIN
-  if (payload.typ === 'TIMED' || payload.typ === 'RESET_PIN') {
+  // 7. Expiry check for TIMED
+  if (payload.typ === 'TIMED') {
     if (!payload.exp || typeof payload.exp !== 'number') {
-      throw new Error(
-        payload.typ === 'RESET_PIN'
-          ? 'كود إعادة التعيين لا يحتوي على تاريخ انتهاء صالح.'
-          : 'ترخيص المدة المحددة لا يحتوي على تاريخ انتهاء صالح.'
-      );
+      throw new Error('ترخيص المدة المحددة لا يحتوي على تاريخ انتهاء صالح.');
     }
     if (nowSec > payload.exp) {
       const expDate = new Date(payload.exp * 1000).toISOString().slice(0, 10);
-      throw new Error(
-        payload.typ === 'RESET_PIN'
-          ? `انتهت صلاحية كود إعادة التعيين بتاريخ (${expDate}). اطلب كوداً جديداً من الدعم الفني.`
-          : `انتهت صلاحية هذا الترخيص بتاريخ (${expDate}).`
-      );
+      throw new Error(`انتهت صلاحية هذا الترخيص بتاريخ (${expDate}).`);
     }
   }
 

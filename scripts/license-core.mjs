@@ -157,48 +157,6 @@ export function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, 
 }
 
 /**
- * Issues a time-limited, machine-bound, one-time Ed25519 password reset token (`RESET_PIN`).
- * Sent by the developer (e.g. via WhatsApp) so a locked-out pharmacy owner can reset their
- * password 100% offline. Expires automatically (default 24h) and cannot be replayed.
- */
-export function issuePasswordResetToken(privateKey, { mid, hours = 24, kid = CURRENT_KID, log = true } = {}) {
-  const machineId = normalizeMachineId(mid);
-  if (!isValidMachineId(machineId)) {
-    throw new Error(`كود الجهاز غير صالح: ${machineId} — الصيغة الصحيحة: EGYP-XXXX-YYYY-ZZZZ`);
-  }
-
-  const parsedHours = Number(hours);
-  const safeHours = Number.isFinite(parsedHours) ? Math.max(1, Math.min(72, Math.floor(parsedHours))) : 24;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const exp = nowSec + safeHours * 3600;
-
-  const payload = {
-    kid: String(kid),
-    lid: crypto.randomUUID(),
-    mid: machineId,
-    typ: 'RESET_PIN',
-    iat: nowSec,
-    exp
-  };
-
-  const { token } = signPayload(privateKey, payload);
-
-  if (log) {
-    appendIssuedLog({
-      issuedAt: new Date().toISOString(),
-      mid: machineId,
-      typ: 'RESET_PIN',
-      lid: payload.lid,
-      kid: payload.kid,
-      exp,
-      expDate: new Date(exp * 1000).toISOString()
-    });
-  }
-
-  return { token, payload, expiresAt: new Date(exp * 1000).toISOString(), hours: safeHours };
-}
-
-/**
  * Creates a signed REVOKE token and records the revocation locally so that
  * the next `npm run license:revocations` bundles it into the app.
  */

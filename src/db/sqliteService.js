@@ -15,9 +15,8 @@ import { validateInvoiceDiscount, validateDebtCollection, parseExpiryDate, today
 import { normalizePermissions, canManageUser } from '../utils/permissions.js';
 import { hashPassword, verifyPassword, validatePasswordPolicy } from '../utils/password.js';
 import { containsArabic, isValidPhoneValue } from '../utils/inputGuards.js';
-import { verifyLicenseToken } from '../utils/licenseToken.js';
-import { LICENSE_PUBLIC_KEYS } from '../utils/licensePublicKey.js';
 import { getElectronBridge } from '../utils/electronBridge.js';
+import { computeRecoveryCodeHash } from '../utils/licenseToken.js';
 
 // IndexedDB helper for browser & mobile offline database persistence
 const IDB_NAME = 'PharmacyPOS_DB';
@@ -1380,119 +1379,83 @@ class SQLiteService {
   }
 
   /**
-   * Offline emergency password reset using a developer-signed Ed25519 RESET_PIN token.
-   * - Cryptographically verified offline against LICENSE_PUBLIC_KEYS
-   * - Bound strictly to this machine's ID and expires automatically
-   * - One-time use only (replay prevented via app_meta)
-   * - Resets password, clears lockout counters, and flushes immediately to disk
+   * Resets a user's password using the pharmacy's unique recovery code
+   * embedded as `rkh` in the active LIC2 license token.
    */
-  async resetPasswordWithDeveloperToken({
+  async resetPasswordWithRecoveryCode({
     username = '',
-    token = '',
+    recoveryCode = '',
     newPassword = '',
     machineId = '',
-    publicKeysOverride = null
+    expectedRkh = ''
   } = {}) {
     await this.init();
-    const cleanToken = String(token || '').trim();
-    const cleanMachineId = String(machineId || '').trim();
-    const cleanUsername = String(username || '').trim();
 
-    if (!cleanToken) {
-      return { success: false, error: 'يرجى إدخال كود إعادة التعيين المرسل من الدعم الفني.' };
-    }
-    if (!cleanMachineId) {
-      return { success: false, error: 'تعذر تحديد كود الجهاز للتحقق من الرمز.' };
-    }
-
-    let verified;
-    try {
-      verified = await verifyLicenseToken(cleanToken, {
-        machineId: cleanMachineId,
-        publicKeys: publicKeysOverride || LICENSE_PUBLIC_KEYS
-      });
-    } catch (err) {
-      return { success: false, error: err?.message || 'كود إعادة التعيين غير صالح أو منتهي الصلاحية.' };
-    }
-
-    if (!verified || verified.type !== 'RESET_PIN') {
+    const cleanExpected = String(expectedRkh || '').trim().toLowerCase();
+    if (!cleanExpected) {
       return {
         success: false,
-        error: 'هذا الرمز ليس كود إعادة تعيين كلمة مرور! لا يمكن استخدام مفتاح الترخيص لتغيير كلمة المرور.'
+        error: 'لم يتم تعيين كود استعادة كلمة مرور في ترخيص هذه الصيدلية.'
       };
     }
 
-    const lid = String(verified.lid || '').trim();
-    if (!lid) {
-      return { success: false, error: 'معرف كود إعادة التعيين مفقود.' };
+    const actualHash = await computeRecoveryCodeHash(machineId, recoveryCode);
+    if (!actualHash || actualHash.length !== cleanExpected.length) {
+      return { success: false, error: 'كود إعادة تعيين كلمة السر غير صحيح.' };
     }
 
-    // One-time anti-replay check in app_meta
-    const metaKey = `used_reset_lid:${lid}`;
-    const usedCheck = this.db.exec('SELECT value FROM app_meta WHERE key = ? LIMIT 1', [metaKey]);
-    if (usedCheck.length > 0 && usedCheck[0].values.length > 0) {
-      return {
-        success: false,
-        error: 'تم استخدام كود إعادة التعيين هذا من قبل! يرجى طلب كود جديد من الدعم الفني.'
-      };
+    let diff = 0;
+    for (let i = 0; i < actualHash.length; i++) {
+      diff |= actualHash.charCodeAt(i) ^ cleanExpected.charCodeAt(i);
+    }
+    if (diff !== 0) {
+      return { success: false, error: 'كود إعادة تعيين كلمة السر غير صحيح.' };
     }
 
-    // Locate target user (by username if provided, otherwise owner/admin account)
-    let targetUser = null;
-    if (cleanUsername) {
-      const rows = this._formatRows(
-        this.db.exec('SELECT * FROM app_users WHERE LOWER(username) = LOWER(?) LIMIT 1', [cleanUsername])
+    const safeUsername = String(username || '').trim();
+    let targetRows = [];
+    if (safeUsername) {
+      const res = this.db.exec(
+        'SELECT * FROM app_users WHERE username = ? COLLATE NOCASE LIMIT 1',
+        [safeUsername]
       );
-      targetUser = rows[0] || null;
+      targetRows = this._formatRows(res);
+      if (!targetRows.length) {
+        return { success: false, error: 'المستخدم غير موجود.' };
+      }
     } else {
-      const rows = this._formatRows(
-        this.db.exec("SELECT * FROM app_users WHERE is_owner = 1 OR role = 'admin' ORDER BY is_owner DESC, id ASC LIMIT 1")
+      const res = this.db.exec(
+        "SELECT * FROM app_users WHERE (is_owner = 1 OR role = 'admin') ORDER BY is_owner DESC, id ASC LIMIT 1"
       );
-      targetUser = rows[0] || null;
+      targetRows = this._formatRows(res);
+      if (!targetRows.length) {
+        return { success: false, error: 'لم يتم العثور على حساب المدير أو المالك.' };
+      }
     }
 
-    if (!targetUser) {
-      return { success: false, error: 'لم يتم العثور على الحساب المطلوب إعادة تعيين كلمة مروره.' };
-    }
-
+    const targetUser = targetRows[0];
     const policy = validatePasswordPolicy(newPassword, targetUser.username);
     if (!policy.valid) {
       return { success: false, error: policy.error };
     }
 
     const hashed = await hashPassword(newPassword);
+    const stmt = this.db.prepare(
+      'UPDATE app_users SET password_hash = ?, failed_attempts = 0, locked_until = NULL, must_change_password = 0 WHERE id = ?'
+    );
+    stmt.run([hashed, targetUser.id]);
+    stmt.free();
 
-    this.db.run('BEGIN TRANSACTION;');
-    try {
-      this.db.run(
-        `UPDATE app_users
-         SET password_hash = ?, failed_attempts = 0, locked_until = NULL, must_change_password = 0
-         WHERE id = ?`,
-        [hashed, Number(targetUser.id)]
-      );
-      this.db.run(
-        `INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`,
-        [metaKey, new Date().toISOString()]
-      );
-      this._recordAuditLogInternal(
-        targetUser.username,
-        'PASSWORD_RESET_DEV_TOKEN',
-        'app_users',
-        targetUser.username,
-        `إعادة تعيين كلمة المرور أوفلاين عبر كود دعم فني موقّع (${lid.slice(0, 8)})`
-      );
-      this.db.run('COMMIT;');
-    } catch (e) {
-      try { this.db.run('ROLLBACK;'); } catch (_) {}
-      throw e;
-    }
-
+    this._recordAuditLogInternal(
+      targetUser.username,
+      'PASSWORD_RESET_RECOVERY_CODE',
+      'app_users',
+      targetUser.username,
+      `إعادة تعيين كلمة المرور عبر كود استعادة الترخيص للمستخدم [${targetUser.username}]`
+    );
     await this.flushToDisk();
-    return {
-      success: true,
-      username: targetUser.username,
-      message: `تم إعادة تعيين كلمة المرور لحساب (${targetUser.full_name || targetUser.username}) بنجاح! يمكنك تسجيل الدخول الآن.`
-    };
+
+    return { success: true, username: targetUser.username };
   }
 
   async getUsers() {

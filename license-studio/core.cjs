@@ -23,7 +23,8 @@ function base64UrlEncode(input) {
     .replace(/=+$/g, '');
 }
 
-function buildPayload({ kid, lid, mid, typ, iat, exp = null }) {
+function buildPayload({ kid, lid, mid, typ, iat, exp = null, rkh = '' }) {
+  const cleanRkh = String(rkh || '').trim();
   const canonicalObj = {
     v: 2,
     kid: String(kid || '').trim(),
@@ -33,8 +34,23 @@ function buildPayload({ kid, lid, mid, typ, iat, exp = null }) {
     iat: Math.floor(Number(iat) || (Date.now() / 1000)),
     exp: exp === null || exp === undefined ? null : Math.floor(Number(exp))
   };
-  const canonicalStr = JSON.stringify(canonicalObj, ['v', 'kid', 'lid', 'mid', 'typ', 'iat', 'exp']);
+  if (cleanRkh) {
+    canonicalObj.rkh = cleanRkh;
+  }
+  const keyList = cleanRkh
+    ? ['v', 'kid', 'lid', 'mid', 'typ', 'iat', 'exp', 'rkh']
+    : ['v', 'kid', 'lid', 'mid', 'typ', 'iat', 'exp'];
+  const canonicalStr = JSON.stringify(canonicalObj, keyList);
   return { payloadObj: canonicalObj, canonicalStr, payloadBase64Url: base64UrlEncode(canonicalStr) };
+}
+
+function hashRecoveryCode(mid, recoveryCode) {
+  const cleanCode = String(recoveryCode || '').trim();
+  if (!cleanCode) return '';
+  return crypto
+    .createHash('sha256')
+    .update('PHARMACYPOS-RKH:' + canonicalMid(mid) + ':' + cleanCode, 'utf8')
+    .digest('hex');
 }
 
 function signToken(privateKey, payload) {
@@ -83,7 +99,7 @@ function keyMatchesApp(privateKey) {
 
 /* ------------------------------ tokens ------------------------------- */
 
-function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, note } = {}) {
+function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, note, recoveryCode } = {}) {
   const machineId = normalizeMachineId(mid);
   if (!isValidMachineId(machineId)) {
     throw new Error('كود الجهاز غير صالح — الصيغة الصحيحة: EGYP-XXXX-YYYY-ZZZZ');
@@ -107,6 +123,7 @@ function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, note } 
     if (exp * 1000 <= Date.now()) throw new Error('تاريخ الانتهاء في الماضي.');
   }
 
+  const rkh = hashRecoveryCode(machineId, recoveryCode);
   const payload = {
     kid: APP_PUBLIC_KEY.kid,
     lid: crypto.randomUUID(),
@@ -115,6 +132,7 @@ function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, note } 
     iat: Math.floor(Date.now() / 1000),
     exp
   };
+  if (rkh) payload.rkh = rkh;
   const token = signToken(privateKey, payload);
 
   return {
@@ -122,34 +140,6 @@ function issueLicense(privateKey, { mid, type = 'LIFETIME', days, until, note } 
     payload,
     expiresAt: exp ? new Date(exp * 1000).toISOString() : null,
     note: note || (typ === 'TIMED' ? 'ترخيص مؤقت' : 'ترخيص دائم')
-  };
-}
-
-function issuePasswordResetToken(privateKey, { mid, hours = 24 } = {}) {
-  const machineId = normalizeMachineId(mid);
-  if (!isValidMachineId(machineId)) {
-    throw new Error('كود الجهاز غير صالح — الصيغة الصحيحة: EGYP-XXXX-YYYY-ZZZZ');
-  }
-  const parsedHours = Number(hours);
-  const safeHours = Number.isFinite(parsedHours) ? Math.max(1, Math.min(72, Math.floor(parsedHours))) : 24;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const exp = nowSec + safeHours * 3600;
-
-  const payload = {
-    kid: APP_PUBLIC_KEY.kid,
-    lid: crypto.randomUUID(),
-    mid: machineId,
-    typ: 'RESET_PIN',
-    iat: nowSec,
-    exp
-  };
-  const token = signToken(privateKey, payload);
-  return {
-    token,
-    payload,
-    hours: safeHours,
-    expiresAt: new Date(exp * 1000).toISOString(),
-    note: `كود إعادة تعيين كلمة المرور (${safeHours} ساعة)`
   };
 }
 
@@ -254,6 +244,7 @@ ${body}
 module.exports = {
   APP_PUBLIC_KEY,
   buildPayload,
+  hashRecoveryCode,
   signToken,
   normalizeMachineId,
   canonicalMid,
@@ -262,7 +253,6 @@ module.exports = {
   publicJwkOf,
   keyMatchesApp,
   issueLicense,
-  issuePasswordResetToken,
   revokeLicense,
   inspectToken,
   mergeRevocations,

@@ -96,10 +96,9 @@ function renderState() {
   }
   $('#countChip').textContent = `📄 ${s.counts.issued} صادر · 🚫 ${s.counts.revoked} ملغى`;
 
-  // Issue / revoke / reset buttons availability
+  // Issue / revoke buttons availability
   $('#btnIssue').disabled = !s.hasKey;
   $('#btnRevoke').disabled = !s.hasKey;
-  if ($('#btnResetPass')) $('#btnResetPass').disabled = !s.hasKey;
 
   // Export view
   $('#projectDir').value = s.projectDir || '';
@@ -158,7 +157,7 @@ function renderLog() {
 
   body.innerHTML = rows.map((r) => {
     const typ = String(r.typ || '').toUpperCase();
-    const label = typ === 'TIMED' ? 'مؤقت' : typ === 'RESET_PIN' ? 'إعادة تعيين باسورد' : 'مدى الحياة';
+    const label = typ === 'TIMED' ? 'مؤقت' : 'مدى الحياة';
     return `
       <tr>
         <td class="mono ltr">${esc(r.mid)}</td>
@@ -229,6 +228,22 @@ $$('#issueType .seg').forEach((btn) => {
   });
 });
 
+function generateRecoveryCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let raw = '';
+  for (let i = 0; i < bytes.length; i++) {
+    raw += alphabet[bytes[i] % alphabet.length];
+  }
+  return `PHR-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+
+$('#btnGenRecovery').addEventListener('click', () => {
+  $('#issueRecoveryCode').value = generateRecoveryCode();
+  $('#issueRecoveryCode').focus();
+});
+
 $('#btnIssue').addEventListener('click', async () => {
   const mid = $('#issueMid').value.trim();
   if (!mid) {
@@ -236,7 +251,11 @@ $('#btnIssue').addEventListener('click', async () => {
     return;
   }
 
-  const input = { mid, type: issueType };
+  const input = {
+    mid,
+    type: issueType,
+    recoveryCode: $('#issueRecoveryCode').value.trim()
+  };
   if (issueType === 'TIMED') {
     const until = $('#issueUntil').value.trim();
     if (until) input.until = until;
@@ -262,6 +281,7 @@ $('#btnIssue').addEventListener('click', async () => {
   const meta = [
     res.payload.mid,
     res.payload.typ === 'TIMED' ? `مؤقت حتى ${fmtDate(res.expiresAt)}` : 'مدى الحياة',
+    res.payload.rkh ? 'كود استعادة مدمج ✓' : 'بدون كود استعادة',
     res.signatureValid ? 'التوقيع سليم ✓' : 'التوقيع غير سليم ✗'
   ].join(' · ');
   $('#issueMeta').textContent = meta;
@@ -274,12 +294,14 @@ $('#btnIssueClear').addEventListener('click', () => {
   $('#issueMid').value = '';
   $('#issueUntil').value = '';
   $('#issueDays').value = '365';
+  $('#issueRecoveryCode').value = '';
   $('#issueResult').classList.add('hidden');
   setMsg('#issueMsg', '');
 });
 
 $('#btnIssueAgain').addEventListener('click', () => {
   $('#issueMid').value = '';
+  $('#issueRecoveryCode').value = '';
   $('#issueResult').classList.add('hidden');
   $('#issueMid').focus();
 });
@@ -287,57 +309,6 @@ $('#btnIssueAgain').addEventListener('click', () => {
 $('#btnCopyIssue').addEventListener('click', async () => {
   const ok = await copyText($('#issueToken').value);
   toast(ok ? 'تم نسخ المفتاح ✓' : 'تعذر النسخ', !ok);
-});
-
-/* -------------------------- password reset ----------------------------- */
-
-$('#btnResetPass').addEventListener('click', async () => {
-  const mid = $('#resetMid').value.trim();
-  if (!mid) {
-    setMsg('#resetMsg', 'أدخل كود الجهاز أولاً.', 'error');
-    return;
-  }
-
-  setMsg('#resetMsg', 'جارٍ إصدار كود إعادة التعيين…');
-  $('#btnResetPass').disabled = true;
-  let res;
-  try {
-    res = await window.studio.resetPassword({
-      mid,
-      hours: Number($('#resetHours').value) || 24
-    });
-  } finally {
-    $('#btnResetPass').disabled = false;
-  }
-
-  if (!res.ok) {
-    setMsg('#resetMsg', res.error || 'فشل الإصدار.', 'error');
-    return;
-  }
-
-  setMsg('#resetMsg', '');
-  $('#resetToken').value = res.token;
-  $('#resetMeta').textContent = `${res.payload.mid} · صالح ${res.hours} ساعة · لمرة واحدة`;
-  $('#resetResult').classList.remove('hidden');
-  $('#resetResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  await refreshState();
-});
-
-$('#btnResetClear').addEventListener('click', () => {
-  $('#resetMid').value = '';
-  $('#resetResult').classList.add('hidden');
-  setMsg('#resetMsg', '');
-});
-
-$('#btnResetAgain').addEventListener('click', () => {
-  $('#resetMid').value = '';
-  $('#resetResult').classList.add('hidden');
-  $('#resetMid').focus();
-});
-
-$('#btnCopyReset').addEventListener('click', async () => {
-  const ok = await copyText($('#resetToken').value);
-  toast(ok ? 'تم نسخ كود إعادة التعيين ✓' : 'تعذر النسخ', !ok);
 });
 
 /* -------------------------------- revoking ----------------------------- */

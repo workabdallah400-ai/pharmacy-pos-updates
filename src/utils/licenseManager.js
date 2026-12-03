@@ -452,6 +452,33 @@ export async function activateLicenseKey(rawKey) {
 }
 
 /**
+ * Reads the active LIC2 token from localStorage and returns its embedded
+ * password recovery code hash (`rkh`), or '' if none is present.
+ */
+export function getLicenseRecoveryHash() {
+  try {
+    let key = '';
+    const saved = localStorage.getItem(LICENSE_STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      key = String(parsed?.license_key || parsed?.licenseKey || '').trim();
+    }
+    if (!key) {
+      const settingsRaw = localStorage.getItem('PHARMACY_SETTINGS');
+      if (settingsRaw) {
+        const settings = JSON.parse(settingsRaw);
+        key = String(settings?.licenseKey || '').trim();
+      }
+    }
+    if (!key || !isLicenseTokenFormat(key)) return '';
+    const decoded = decodeToken(key);
+    return String(decoded?.payload?.rkh || '').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
  * Revoke and deactivate the licence on this machine.
  * Used only for local state cleanup; the authoritative withdrawal is the
  * developer's signed REVOKE token.
