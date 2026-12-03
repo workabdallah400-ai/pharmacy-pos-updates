@@ -21,6 +21,8 @@ export function LoginScreen({ onLoginSuccess }) {
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [recoveryError, setRecoveryError] = useState('');
   const [isResetting, setIsResetting] = useState(false);
+  const [showResetNewPass, setShowResetNewPass] = useState(false);
+  const [showResetConfirmPass, setShowResetConfirmPass] = useState(false);
 
   const usernameRef = useRef(null);
 
@@ -233,7 +235,6 @@ export function LoginScreen({ onLoginSuccess }) {
                   onChange={(e) => {
                     setUsername(e.target.value);
                     setErrorMessage('');
-                    setFailedAttempts(0);
                     setRecoveryError('');
                   }}
                   placeholder="أدخل اسم المستخدم..."
@@ -344,32 +345,54 @@ export function LoginScreen({ onLoginSuccess }) {
                 <label htmlFor="recovery-new-password" className="block text-xs font-bold text-slate-300">
                   كلمة المرور الجديدة
                 </label>
-                <input
-                  id="recovery-new-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={newPassword}
-                  onChange={(e) => { setNewPassword(e.target.value); setRecoveryError(''); }}
-                  placeholder="أدخل كلمة المرور الجديدة..."
-                  autoComplete="new-password"
-                  className="w-full bg-[#0B1220] border border-[#23324D] focus:border-amber-400 rounded-xl px-4 py-2.5 text-sm text-white font-medium focus:outline-none focus:ring-1 focus:ring-amber-500/30 placeholder:text-slate-400 transition-colors"
-                  disabled={isResetting}
-                />
+                <div className="relative">
+                  <input
+                    id="recovery-new-password"
+                    type={showResetNewPass ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => { setNewPassword(e.target.value); setRecoveryError(''); }}
+                    placeholder="أدخل كلمة المرور الجديدة..."
+                    autoComplete="new-password"
+                    className="w-full bg-[#0B1220] border border-[#23324D] focus:border-amber-400 rounded-xl pr-4 pl-11 py-2.5 text-sm text-white font-medium focus:outline-none focus:ring-1 focus:ring-amber-500/30 placeholder:text-slate-400 transition-colors"
+                    disabled={isResetting}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetNewPass((prev) => !prev)}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-400 transition-colors"
+                    aria-label="إظهار أو إخفاء كلمة المرور الجديدة"
+                    aria-pressed={showResetNewPass}
+                  >
+                    {showResetNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-1.5">
                 <label htmlFor="recovery-confirm-password" className="block text-xs font-bold text-slate-300">
                   تأكيد كلمة المرور الجديدة
                 </label>
-                <input
-                  id="recovery-confirm-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={confirmNewPassword}
-                  onChange={(e) => { setConfirmNewPassword(e.target.value); setRecoveryError(''); }}
-                  placeholder="أعد إدخال كلمة المرور الجديدة..."
-                  autoComplete="new-password"
-                  className="w-full bg-[#0B1220] border border-[#23324D] focus:border-amber-400 rounded-xl px-4 py-2.5 text-sm text-white font-medium focus:outline-none focus:ring-1 focus:ring-amber-500/30 placeholder:text-slate-400 transition-colors"
-                  disabled={isResetting}
-                />
+                <div className="relative">
+                  <input
+                    id="recovery-confirm-password"
+                    type={showResetConfirmPass ? 'text' : 'password'}
+                    value={confirmNewPassword}
+                    onChange={(e) => { setConfirmNewPassword(e.target.value); setRecoveryError(''); }}
+                    placeholder="أعد إدخال كلمة المرور الجديدة..."
+                    autoComplete="new-password"
+                    className="w-full bg-[#0B1220] border border-[#23324D] focus:border-amber-400 rounded-xl pr-4 pl-11 py-2.5 text-sm text-white font-medium focus:outline-none focus:ring-1 focus:ring-amber-500/30 placeholder:text-slate-400 transition-colors"
+                    disabled={isResetting}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetConfirmPass((prev) => !prev)}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-400 transition-colors"
+                    aria-label="إظهار أو إخفاء تأكيد كلمة المرور"
+                    aria-pressed={showResetConfirmPass}
+                  >
+                    {showResetConfirmPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               {recoveryError && (

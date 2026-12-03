@@ -161,6 +161,42 @@ async function main() {
     await waitForText(cdp, 'تم إدخال كلمة المرور 3 مرات بشكل غير صحيح', 8000);
     console.log('✅ 4. 3-strike prompt & standalone recovery code box appeared after 3 wrong passwords');
 
+    // 4b. Verify eye show/hide buttons toggle new & confirm password inputs between password <-> text
+    const toggleCheck = await cdp.eval(`(() => {
+      const newIn = document.querySelector('#recovery-new-password');
+      const confIn = document.querySelector('#recovery-confirm-password');
+      const btnNew = document.querySelector('button[aria-label="إظهار أو إخفاء كلمة المرور الجديدة"]');
+      const btnConf = document.querySelector('button[aria-label="إظهار أو إخفاء تأكيد كلمة المرور"]');
+      if (!newIn || !confIn || !btnNew || !btnConf) return { ok: false, reason: 'missing elements' };
+      const beforeNew = newIn.type;
+      const beforeConf = confIn.type;
+      btnNew.click();
+      btnConf.click();
+      return { ok: true, beforeNew, beforeConf };
+    })()`);
+    assert.equal(toggleCheck.ok, true, `Eye toggle check failed: ${toggleCheck.reason || ''}`);
+    assert.equal(toggleCheck.beforeNew, 'password');
+    assert.equal(toggleCheck.beforeConf, 'password');
+    await sleep(100);
+    const afterShow = await cdp.eval(`({
+      newType: document.querySelector('#recovery-new-password')?.type,
+      confType: document.querySelector('#recovery-confirm-password')?.type
+    })`);
+    assert.equal(afterShow.newType, 'text', 'Clicking eye button must show new password as text');
+    assert.equal(afterShow.confType, 'text', 'Clicking eye button must show confirm password as text');
+    await cdp.eval(`(() => {
+      document.querySelector('button[aria-label="إظهار أو إخفاء كلمة المرور الجديدة"]')?.click();
+      document.querySelector('button[aria-label="إظهار أو إخفاء تأكيد كلمة المرور"]')?.click();
+    })()`);
+    await sleep(100);
+    const afterHide = await cdp.eval(`({
+      newType: document.querySelector('#recovery-new-password')?.type,
+      confType: document.querySelector('#recovery-confirm-password')?.type
+    })`);
+    assert.equal(afterHide.newType, 'password', 'Clicking eye button again must hide new password');
+    assert.equal(afterHide.confType, 'password', 'Clicking eye button again must hide confirm password');
+    console.log('✅ 4b. Eye show/hide toggles work independently on both recovery password fields');
+
     // 5. Enter wrong recovery code -> verify it is rejected
     await setReactInput(cdp, '#recovery-code-input', 'WRONG-CODE-999');
     await setReactInput(cdp, '#recovery-new-password', 'NewPass456');
