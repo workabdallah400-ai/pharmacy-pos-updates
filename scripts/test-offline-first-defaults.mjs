@@ -27,12 +27,11 @@ async function main() {
     assert.equal(DEFAULT_SETTINGS.autoStartTunnel, false, 'autoStartTunnel must default to false');
   });
 
-  await runTest('App.jsx gates cloud identity, heartbeat, tunnel, and auto-update check behind strict opt-in (=== true)', () => {
+  await runTest('App.jsx gates cloud identity, heartbeat, and tunnel behind strict opt-in (=== true)', () => {
     const src = fs.readFileSync(path.join(process.cwd(), 'src', 'App.jsx'), 'utf8');
     // Must NOT use `enableCloudSync === false` (which treats undefined as online!)
     assert.equal(src.includes('enableCloudSync === false'), false, 'App.jsx must use opt-in (enableCloudSync !== true), not opt-out');
     assert.match(src, /enableCloudSync\s*!==\s*true/, 'App.jsx must require explicit enableCloudSync === true');
-    assert.match(src, /autoCheckUpdates\s*!==\s*true/, 'App.jsx must require explicit autoCheckUpdates === true before calling checkForUpdates');
   });
 
   await runTest('sqliteService.flushSyncQueue and pushFullSnapshot make ZERO cloud network calls when enableCloudSync is false/unset', async () => {

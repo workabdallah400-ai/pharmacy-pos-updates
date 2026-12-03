@@ -208,11 +208,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const settings = readSettings();
-    if (settings.autoCheckUpdates !== true) return undefined;
-
     let cancelled = false;
     const run = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       const res = await checkForUpdates();
       if (!cancelled && res && res.available) {
         setUpdateBanner((prev) => {
@@ -222,6 +222,10 @@ export default function App() {
       }
     };
     run();
+    const handleOnline = () => {
+      if (!cancelled) run();
+    };
+    window.addEventListener('online', handleOnline);
     const interval = window.setInterval(run, 30 * 60 * 1000);
 
     const off = onUpdateStatus((payload) => {
@@ -251,6 +255,7 @@ export default function App() {
     });
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleOnline);
       window.clearInterval(interval);
       if (typeof off === 'function') off();
     };
@@ -298,7 +303,7 @@ export default function App() {
             ? 'جارٍ تحميل التحديث...'
             : updateBanner.stage === 'error'
             ? 'تعذر إتمام التحديث'
-            : 'تحديث جديد متاح'}
+            : 'تحديث إجباري متوفر'}
         </h2>
 
         <p className="text-xs text-slate-400 mt-2 leading-relaxed">
@@ -308,7 +313,7 @@ export default function App() {
             ? `يتم تحميل الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} ثم تثبيته وإعادة تشغيل البرنامج تلقائياً.`
             : updateBanner.stage === 'error'
             ? updateBanner.error
-            : `الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} متاح الآن. اضغط زر التحديث وسيتم التحميل والتثبيت وإعادة التشغيل تلقائياً.`}
+            : `الإصدار ${updateBanner.version ? `v${updateBanner.version}` : 'الجديد'} متاح الآن ويجب تثبيته للمتابعة. اضغط زر التحديث وسيتم التحميل والتثبيت وإعادة التشغيل تلقائياً.`}
         </p>
 
         {updateBanner.stage === 'downloading' && (
@@ -327,23 +332,14 @@ export default function App() {
 
         <div className="flex items-center justify-center gap-2 mt-5">
           {updateBanner.stage === 'available' && (
-            <>
-              <button
-                type="button"
-                onClick={handleApplyUpdate}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-bold flex items-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                تحديث الآن
-              </button>
-              <button
-                type="button"
-                onClick={() => setUpdateBanner(null)}
-                className="px-4 py-2.5 rounded-xl bg-[#0B1220] border border-[#23324D] hover:border-slate-400 text-slate-300 text-xs font-bold"
-              >
-                لاحقاً
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={handleApplyUpdate}
+              className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-bold flex items-center gap-2"
+            >
+              <Download className="w-4 h-4" />
+              تحديث الآن
+            </button>
           )}
           {updateBanner.stage === 'error' && (
             <>
@@ -804,13 +800,16 @@ export default function App() {
   // 1. Loading splash while verifying license
   if (isCheckingLicense) {
     return (
-      <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-200">
-        <div className="w-14 h-14 rounded-2xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-3xl shadow-glow-teal mb-4 animate-pulse">
-          💊
+      <>
+        {updateBannerNode}
+        <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-200">
+          <div className="w-14 h-14 rounded-2xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-3xl shadow-glow-teal mb-4 animate-pulse">
+            💊
+          </div>
+          <div className="text-base font-bold text-white mb-1">صيدليتي - نقاط البيع الذكية</div>
+          <div className="text-xs text-teal-400 font-medium">جارٍ فحص ترخيص وحماية النظام...</div>
         </div>
-        <div className="text-base font-bold text-white mb-1">صيدليتي - نقاط البيع الذكية</div>
-        <div className="text-xs text-teal-400 font-medium">جارٍ فحص ترخيص وحماية النظام...</div>
-      </div>
+      </>
     );
   }
 
@@ -827,95 +826,107 @@ export default function App() {
       }
     };
     return (
-      <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-100 p-4" dir="rtl">
-        <div className="max-w-md w-full bg-[#111A2B] border border-rose-500/40 rounded-3xl p-7 text-center space-y-4 shadow-2xl">
-          <div className="w-16 h-16 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center mx-auto text-3xl">
-            ⛔
-          </div>
-          <h2 className="text-xl font-black text-white">تم تغيير الوقت، لازم ترجع الوقت للأصل</h2>
-          <p className="text-xs text-rose-200 leading-relaxed font-semibold">
-            تم إيقاف البرنامج مؤقتاً لحماية الفواتير والورديات والتراخيص من تعديل ساعة الجهاز.
-            أعد ضبط ساعة الويندوز إلى الوقت الأصلي وسيعمل البرنامج تلقائياً فوراً.
-          </p>
-          <div className="bg-[#0B1220] border border-[#23324D] rounded-2xl p-3.5 text-xs space-y-2 text-right">
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-400">الوقت المتوقع الصحيح:</span>
-              <span className="font-mono font-bold text-emerald-400" dir="ltr">{fmt(liveClockTamper.expectedWallMs)}</span>
+      <>
+        {updateBannerNode}
+        <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-100 p-4" dir="rtl">
+          <div className="max-w-md w-full bg-[#111A2B] border border-rose-500/40 rounded-3xl p-7 text-center space-y-4 shadow-2xl">
+            <div className="w-16 h-16 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center mx-auto text-3xl">
+              ⛔
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-400">وقت الجهاز الحالي:</span>
-              <span className="font-mono font-bold text-rose-400" dir="ltr">{fmt(liveClockTamper.currentWallMs)}</span>
+            <h2 className="text-xl font-black text-white">تم تغيير الوقت، لازم ترجع الوقت للأصل</h2>
+            <p className="text-xs text-rose-200 leading-relaxed font-semibold">
+              تم إيقاف البرنامج مؤقتاً لحماية الفواتير والورديات والتراخيص من تعديل ساعة الجهاز.
+              أعد ضبط ساعة الويندوز إلى الوقت الأصلي وسيعمل البرنامج تلقائياً فوراً.
+            </p>
+            <div className="bg-[#0B1220] border border-[#23324D] rounded-2xl p-3.5 text-xs space-y-2 text-right">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">الوقت المتوقع الصحيح:</span>
+                <span className="font-mono font-bold text-emerald-400" dir="ltr">{fmt(liveClockTamper.expectedWallMs)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">وقت الجهاز الحالي:</span>
+                <span className="font-mono font-bold text-rose-400" dir="ltr">{fmt(liveClockTamper.currentWallMs)}</span>
+              </div>
             </div>
-          </div>
-          <div className="text-[11px] text-teal-400 font-bold">
-            🔄 جاري مراقبة الساعة تلقائياً — بمجرد إرجاع الوقت للأصل سيُفتح البرنامج...
+            <div className="text-[11px] text-teal-400 font-bold">
+              🔄 جاري مراقبة الساعة تلقائياً — بمجرد إرجاع الوقت للأصل سيُفتح البرنامج...
+            </div>
           </div>
         </div>
-      </div>
+      </>
     );
   }
 
   // 2. Strict Full-Screen Activation Screen (Locks the app completely if unlicensed)
   if (!licenseInfo || !licenseInfo.isLicensed || licenseInfo.isExpired) {
     return (
-      <ActivationScreen
-        machineId={licenseInfo?.machineId || ''}
-        initialStatus={licenseInfo?.status || 'UNLICENSED'}
-        expiresDate={licenseInfo?.expiresAt || ''}
-        onActivationSuccess={async (status) => {
-          // Re-read the real persisted license so expiry/days remaining are accurate
-          try {
-            const fresh = await checkLicenseStatus();
-            setLicenseInfo(fresh);
-            await refreshSetupState();
-          } catch (e) {
+      <>
+        {updateBannerNode}
+        <ActivationScreen
+          machineId={licenseInfo?.machineId || ''}
+          initialStatus={licenseInfo?.status || 'UNLICENSED'}
+          expiresDate={licenseInfo?.expiresAt || ''}
+          onActivationSuccess={async (status) => {
+            // Re-read the real persisted license so expiry/days remaining are accurate
+            try {
+              const fresh = await checkLicenseStatus();
+              setLicenseInfo(fresh);
+              await refreshSetupState();
+            } catch (e) {
+              setLicenseInfo((prev) => ({
+                ...prev,
+                isLicensed: true,
+                isTrial: false,
+                isExpired: false,
+                status
+              }));
+            }
+          }}
+          onRevoke={() => {
             setLicenseInfo((prev) => ({
               ...prev,
-              isLicensed: true,
-              isTrial: false,
-              isExpired: false,
-              status
+              isLicensed: false,
+              isExpired: true,
+              status: 'REVOKED'
             }));
-          }
-        }}
-        onRevoke={() => {
-          setLicenseInfo((prev) => ({
-            ...prev,
-            isLicensed: false,
-            isExpired: true,
-            status: 'REVOKED'
-          }));
-        }}
-      />
+          }}
+        />
+      </>
     );
   }
 
   // 3. First-Run Owner Setup Guard (After license activation)
   if (setupState?.needsSetup) {
     return (
-      <FirstRunSetupScreen
-        onSetupSuccess={async (ownerUser) => {
-          await refreshSetupState();
-          handleLoginSuccess(ownerUser);
-        }}
-      />
+      <>
+        {updateBannerNode}
+        <FirstRunSetupScreen
+          onSetupSuccess={async (ownerUser) => {
+            await refreshSetupState();
+            handleLoginSuccess(ownerUser);
+          }}
+        />
+      </>
     );
   }
 
   // 4. Missing Owner Account State (setup completed but 0 users remain)
   if (setupState?.setupCompleted && setupState.userCount === 0) {
     return (
-      <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-200 p-4" dir="rtl">
-        <div className="max-w-md w-full bg-[#111A2B] border border-rose-500/30 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
-          <div className="w-14 h-14 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center mx-auto text-2xl font-black">
-            ⚠️
+      <>
+        {updateBannerNode}
+        <div className="h-screen w-screen bg-[#0B1220] flex flex-col items-center justify-center font-cairo select-none text-slate-200 p-4" dir="rtl">
+          <div className="max-w-md w-full bg-[#111A2B] border border-rose-500/30 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center mx-auto text-2xl font-black">
+              ⚠️
+            </div>
+            <h2 className="text-lg font-black text-white">لا يوجد حساب مالك مسجل</h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              تم إعداد النظام مسبقاً ولكن لا توجد أي حسابات مستخدمين حالياً في قاعدة البيانات. لأسباب أمنية لا يمكن إنشاء حساب مالك جديد. يرجى استيراد نسخة احتياطية رسمية لقاعدة البيانات للمتابعة.
+            </p>
           </div>
-          <h2 className="text-lg font-black text-white">لا يوجد حساب مالك مسجل</h2>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            تم إعداد النظام مسبقاً ولكن لا توجد أي حسابات مستخدمين حالياً في قاعدة البيانات. لأسباب أمنية لا يمكن إنشاء حساب مالك جديد. يرجى استيراد نسخة احتياطية رسمية لقاعدة البيانات للمتابعة.
-          </p>
         </div>
-      </div>
+      </>
     );
   }
 
