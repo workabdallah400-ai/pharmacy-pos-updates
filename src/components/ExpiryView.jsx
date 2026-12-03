@@ -235,7 +235,11 @@ export function ExpiryView({
     try {
       if (batch.is_manual || String(batch.id).startsWith('MED-')) {
         await sqliteService.clearMedicineStockAndExpiry(batch.medicine_id);
+        if (onDeductMedicineStock) {
+          onDeductMedicineStock(batch.medicine_id, batch.quantity_boxes);
+        }
       } else {
+        // deletePurchaseItem already reverses medicines stock in SQLite
         await sqliteService.deletePurchaseItem(batch.id);
       }
     } catch (e) {
@@ -245,9 +249,6 @@ export function ExpiryView({
     }
 
     setBatches((prev) => prev.filter((b) => b.id !== batch.id));
-    if (onDeductMedicineStock) {
-      onDeductMedicineStock(batch.medicine_id, batch.quantity_boxes);
-    }
     try {
       await sqliteService.recordSupplierReturn({
         supplierName: batch.supplier_name || 'مخزن الصيدلية',
@@ -317,12 +318,6 @@ export function ExpiryView({
         console.warn('Failed to delete returned batches:', e);
         showToast(`تعذر حذف التشغيلات المرتجعة من قاعدة البيانات: ${e?.message || ''}`.trim());
         return;
-      }
-
-      if (onDeductMedicineStock) {
-        purchaseTargets.forEach((b) => {
-          onDeductMedicineStock(b.medicine_id, b.quantity_boxes);
-        });
       }
 
       setBatches((prev) => prev.filter((b) => !returnedIds.has(b.id)));

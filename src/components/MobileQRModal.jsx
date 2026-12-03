@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, ShieldCheck, RefreshCw, ExternalLink, Copy, Link2 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { sqliteService } from '../db/sqliteService';
-import { resolveShiftReportUrl, resolveLocalReportUrl, buildDailySummaryUrl, getReportBaseUrl, localDateKey, readSettings, ensureCloudToken } from '../utils/reportServer';
+import { resolveShiftReportUrl, resolveLocalReportUrl, buildDailySummaryUrl, getReportBaseUrl, getReportServerInfo, localDateKey, readSettings, ensureCloudToken } from '../utils/reportServer';
 import { getPharmacyName } from '../utils/pharmacyIdentity';
 
 export function MobileQRModal({ isOpen, onClose, shiftTotal = 0, itemsCount = 0 }) {
@@ -29,10 +29,15 @@ export function MobileQRModal({ isOpen, onClose, shiftTotal = 0, itemsCount = 0 
         if (cancelled) return;
         setSummary(s);
 
-        // Make sure the report token exists before building the links, so the
-        // daily/permanent URLs are not rejected with 401.
-        ensureCloudToken();
-        const settings = readSettings() || {};
+        // Sync embedded LAN server token first so LAN QR links match report:info.
+        // Only mint a cloud token when cloud sync / permanent URL is configured
+        // and no server token exists yet.
+        const serverInfo = await getReportServerInfo().catch(() => null);
+        let settings = readSettings() || {};
+        if (!serverInfo?.token && (settings.enableCloudSync === true || settings.permanentReportUrl || settings.reportBaseUrl)) {
+          ensureCloudToken();
+          settings = readSettings() || {};
+        }
         const pharmacyName = settings.pharmacyName || getPharmacyName();
         const pharmacyId = settings.cloudPharmacyId || 'PHARMACY-LOCAL';
         const shiftId = shift?.id || s?.id || '';

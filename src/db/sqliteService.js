@@ -1123,24 +1123,58 @@ class SQLiteService {
    * matching DEBIT row in customer_ledger so the SQL consistency check
    * (balance = SUM(debit - credit)) always holds.
    */
-  _applyCreditCharge(customerName, customerPhone, amount, refNo, dateTime, description) {
+  _findCustomerForCredit(customerName, customerPhone, customerId = null) {
+    const numId = Number(customerId);
+    if (Number.isFinite(numId) && numId > 0) {
+      const byId = this._formatRows(
+        this.db.exec('SELECT id, name, phone, balance, credit_limit FROM customers WHERE id = ? LIMIT 1', [numId])
+      );
+      if (byId.length > 0) return byId[0];
+    }
+
+    const cleanPhone = String(customerPhone || '').trim();
+    const hasRealPhone = cleanPhone !== '' && cleanPhone !== '-';
+    if (hasRealPhone) {
+      const byPhone = this._formatRows(
+        this.db.exec('SELECT id, name, phone, balance, credit_limit FROM customers WHERE TRIM(phone) = ? LIMIT 1', [cleanPhone])
+      );
+      if (byPhone.length > 0) return byPhone[0];
+    }
+
+    const safeName = String(customerName || '').trim();
+    if (!safeName) return null;
+
+    if (hasRealPhone) {
+      // Never match another customer with the same name but a different phone number
+      const byNameAndNoPhone = this._formatRows(
+        this.db.exec(
+          "SELECT id, name, phone, balance, credit_limit FROM customers WHERE name = ? AND (phone IS NULL OR TRIM(phone) = '' OR TRIM(phone) = '-' OR TRIM(phone) = ?) LIMIT 1",
+          [safeName, cleanPhone]
+        )
+      );
+      return byNameAndNoPhone[0] || null;
+    }
+
+    const byName = this._formatRows(
+      this.db.exec('SELECT id, name, phone, balance, credit_limit FROM customers WHERE name = ? LIMIT 1', [safeName])
+    );
+    return byName[0] || null;
+  }
+
+  _applyCreditCharge(customerName, customerPhone, amount, refNo, dateTime, description, customerId = null) {
     const charge = Number(amount) || 0;
     if (charge <= 0) return null;
 
     const safeName = String(customerName || '').trim() || 'عميل نقدي';
-    let rows = this._formatRows(
-      this.db.exec(`SELECT id, name, balance, credit_limit FROM customers WHERE name = '${safeName.replace(/'/g, "''")}' LIMIT 1`)
-    );
-    if (rows.length === 0) {
+    const cleanPhone = String(customerPhone || '').trim();
+    let customer = this._findCustomerForCredit(safeName, cleanPhone, customerId);
+    if (!customer) {
       this.db.run(
         `INSERT INTO customers (name, phone, address, credit_limit, balance, notes) VALUES (?, ?, ?, ?, 0, ?)`,
-        [safeName, customerPhone || '', '', 2000, 'عميل آجل']
+        [safeName, cleanPhone === '-' ? '' : cleanPhone, '', 2000, 'عميل آجل']
       );
-      rows = this._formatRows(
-        this.db.exec(`SELECT id, name, balance, credit_limit FROM customers WHERE name = '${safeName.replace(/'/g, "''")}' LIMIT 1`)
-      );
+      customer = this._findCustomerForCredit(safeName, cleanPhone, null);
     }
-    const customer = rows[0];
     if (!customer) throw new Error('تعذر العثور على العميل أو إنشاؤه.');
 
     const currentBalance = Number(customer.balance) || 0;
@@ -1167,28 +1201,46 @@ class SQLiteService {
 
   /**
    * Reverses part of a customer debt (credit refund) and writes the matching
-   * CREDIT row in customer_ledger.
+   * CREDIT row in customer_ledger. Caps credit at remainingDebt so
+   * SUM(debit - credit) === customers.balance >= 0, returning excessCash
+   * for cash payout from the open shift.
    */
-  _applyCreditRefund(customerName, amount, refNo, dateTime, description) {
-    const refund = Number(amount) || 0;
-    if (refund <= 0) return null;
+  _applyCreditRefund(customerName, amount, refNo, dateTime, description, { customerId = null, customerPhone = '' } = {}) {
+    const refund = Math.round((Number(amount) || 0) * 100) / 100;
+    if (refund <= 0) return { id: null, creditApplied: 0, excessCash: 0, newBalance: 0 };
 
-    const safeName = String(customerName || '').trim();
-    if (!safeName) return null;
-    const rows = this._formatRows(
-      this.db.exec(`SELECT id, balance FROM customers WHERE name = '${safeName.replace(/'/g, "''")}' LIMIT 1`)
-    );
-    const customer = rows[0];
-    if (!customer) return null;
+    const customer = this._findCustomerForCredit(customerName, customerPhone, customerId);
+    if (!customer) return { id: null, creditApplied: 0, excessCash: refund, newBalance: 0 };
 
-    const newBalance = Math.max(0, Math.round(((Number(customer.balance) || 0) - refund) * 100) / 100);
-    this.db.run(`UPDATE customers SET balance = ? WHERE id = ?`, [newBalance, customer.id]);
-    this.db.run(
-      `INSERT INTO customer_ledger (customer_id, date_time, type, ref_no, description, debit, credit, balance)
-       VALUES (?, ?, 'REFUND', ?, ?, 0, ?, ?)`,
-      [customer.id, dateTime || new Date().toISOString(), refNo || '', description || 'مرتجع آجل', refund, newBalance]
-    );
-    return { id: customer.id, newBalance };
+    const remainingDebt = Math.max(0, Math.round((Number(customer.balance) || 0) * 100) / 100);
+    const creditApplied = Math.min(refund, remainingDebt);
+    const excessCash = Math.round((refund - creditApplied) * 100) / 100;
+    const newBalance = Math.round((remainingDebt - creditApplied) * 100) / 100;
+
+    if (creditApplied > 0) {
+      this.db.run(`UPDATE customers SET balance = ? WHERE id = ?`, [newBalance, customer.id]);
+      this.db.run(
+        `INSERT INTO customer_ledger (customer_id, date_time, type, ref_no, description, debit, credit, balance)
+         VALUES (?, ?, 'REFUND', ?, ?, 0, ?, ?)`,
+        [customer.id, dateTime || new Date().toISOString(), refNo || '', description || 'مرتجع آجل', creditApplied, newBalance]
+      );
+    }
+
+    if (excessCash > 0) {
+      this.db.run(
+        `INSERT INTO customer_ledger (customer_id, date_time, type, ref_no, description, debit, credit, balance)
+         VALUES (?, ?, 'CASH_REFUND', ?, ?, 0, 0, ?)`,
+        [
+          customer.id,
+          dateTime || new Date().toISOString(),
+          refNo || '',
+          `${description || 'مرتجع'} (صرف نقدي للعميل ${excessCash.toFixed(2)} ج.م)`,
+          newBalance
+        ]
+      );
+    }
+
+    return { id: customer.id, creditApplied, excessCash, newBalance };
   }
 
 
@@ -1360,10 +1412,21 @@ class SQLiteService {
     if (actor.role !== 'admin' && Number(actor.id) !== targetId) {
       throw new Error('عذراً، لا يمكنك تغيير كلمة مرور مستخدم آخر.');
     }
-    const userRes = this.db.exec(`SELECT * FROM app_users WHERE id = ${targetId} LIMIT 1`);
+    const userRes = this.db.exec('SELECT * FROM app_users WHERE id = ? LIMIT 1', [targetId]);
     const users = this._formatRows(userRes);
     if (!users.length) return { success: false, error: 'المستخدم غير موجود.' };
     const user = users[0];
+
+    if (Number(actor.id) !== targetId) {
+      const escalCheck = canManageUser({
+        actor,
+        targetUser: user,
+        action: 'update'
+      });
+      if (!escalCheck.allowed) {
+        return { success: false, error: escalCheck.error };
+      }
+    }
 
     const policy = validatePasswordPolicy(newPassword, user.username);
     if (!policy.valid) return { success: false, error: policy.error };
@@ -2095,7 +2158,11 @@ class SQLiteService {
     const timeStr = invoiceData.time_str || new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
     const customerName = invoiceData.customer_name || 'عميل نقدي (كاشير)';
     const customerPhone = invoiceData.customer_phone || '-';
-    const paymentMethod = invoiceData.payment_method || 'كاش';
+    const paymentMethod = String(invoiceData.payment_method || 'كاش').trim();
+    const ALLOWED_PAYMENT_METHODS = ['كاش', 'فيزا', 'إنستاباي', 'انستاباي', 'آجل', 'مختلط'];
+    if (!ALLOWED_PAYMENT_METHODS.includes(paymentMethod)) {
+      throw new Error(`طريقة الدفع "${paymentMethod}" غير معتمدة.`);
+    }
 
     const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -2425,7 +2492,7 @@ class SQLiteService {
             `UPDATE shifts SET visa_sales = visa_sales + ?, total_sales = total_sales + ? WHERE id = ?`,
             [totalRetail, totalRetail, shiftId]
           );
-        } else if (paymentMethod === 'إنستاباي') {
+        } else if (paymentMethod === 'إنستاباي' || paymentMethod === 'انستاباي') {
           this.db.run(
             `UPDATE shifts SET instapay_sales = instapay_sales + ?, total_sales = total_sales + ? WHERE id = ?`,
             [totalRetail, totalRetail, shiftId]
@@ -2443,7 +2510,8 @@ class SQLiteService {
             totalRetail,
             invoiceId,
             dateTime,
-            `بيع آجل - فاتورة ${invoiceId}`
+            `بيع آجل - فاتورة ${invoiceId}`,
+            invoiceData.customer_id
           );
         } else if (paymentMethod === 'مختلط') {
           this.db.run(
@@ -2463,7 +2531,8 @@ class SQLiteService {
               paidCredit,
               invoiceId,
               dateTime,
-              `بيع مختلط (آجل) - فاتورة ${invoiceId}`
+              `بيع مختلط (آجل) - فاتورة ${invoiceId}`,
+              invoiceData.customer_id
             );
           }
         }
@@ -2928,6 +2997,7 @@ class SQLiteService {
   async saveCustomer(customer) {
     await this.init();
     const actor = this._requireAuth();
+    const hasProvidedId = Number(customer.id) > 0;
     const id = Number(customer.id) || Date.now();
     const name = (customer.name || '').trim();
     if (!name) throw new Error('اسم العميل مطلوب');
@@ -2937,20 +3007,50 @@ class SQLiteService {
     }
     const address = (customer.address || '').trim();
     const credit_limit = parseFloat(customer.credit_limit) || 0;
-    let balance = parseFloat(customer.balance) || 0;
     const notes = (customer.notes || '').trim();
 
-    // Debt is only moved by invoices/payments, never by editing a customer
-    // card. Non-owners keep the stored balance even if the payload changes it.
-    if (actor.role !== 'admin') {
-      const existing = this._formatRows(
-        this.db.exec(`SELECT balance FROM customers WHERE id = ${id} LIMIT 1`)
+    const canManageCustomers =
+      actor.role === 'admin' ||
+      actor.permissions?.canManageSettings === true ||
+      actor.permissions?.canManageUsers === true;
+
+    const existingRows = hasProvidedId
+      ? this._formatRows(this.db.exec('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]))
+      : [];
+    const existing = existingRows[0] || null;
+
+    if (existing) {
+      if (!canManageCustomers) {
+        throw new Error('عذراً، لا تملك صلاحية تعديل بيانات العميل أو سقف الائتمان.');
+      }
+      // Debt is only moved by invoices/payments, never by editing a customer card.
+      const balance = actor.role === 'admin' && customer.balance !== undefined
+        ? (parseFloat(customer.balance) || 0)
+        : (Number(existing.balance) || 0);
+      this.db.run(
+        `UPDATE customers
+         SET name = ?, phone = ?, address = ?, credit_limit = ?, balance = ?, notes = ?,
+             last_payment_date = ?, last_payment_amount = ?
+         WHERE id = ?`,
+        [
+          name, phone, address, credit_limit, balance, notes,
+          customer.last_payment_date !== undefined ? customer.last_payment_date : existing.last_payment_date,
+          customer.last_payment_amount !== undefined ? customer.last_payment_amount : existing.last_payment_amount,
+          id
+        ]
       );
-      if (existing.length > 0) balance = Number(existing[0].balance) || 0;
+      this.saveToDisk();
+      this._enqueueSync('customer', id, 'UPSERT', { id, name, phone, address, credit_limit, balance, notes });
+      return { ...customer, id, name, phone, address, credit_limit, balance, notes };
     }
 
+    if (customer.credit_limit !== undefined && Number(customer.credit_limit) > 0 && !canManageCustomers) {
+      throw new Error('عذراً، لا تملك صلاحية تحديد أو تعديل سقف الائتمان.');
+    }
+
+    const balance = 0;
     this.db.run(`
-      INSERT OR REPLACE INTO customers (
+      INSERT INTO customers (
         id, name, phone, address, credit_limit, balance, notes,
         last_payment_date, last_payment_amount
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -3054,14 +3154,15 @@ class SQLiteService {
       throw new Error('قيمة المصروف يجب أن تكون أكبر من صفر.');
     }
 
-    // Never allow the drawer to go negative: a petty expense cannot exceed the
-    // cash that is actually expected to be inside the drawer right now.
-    const safeShiftId = String(shiftId).replace(/'/g, "''");
+    // Never allow the drawer to go negative or mutate a closed Z-report.
     const shiftRow = this._formatRows(
-      this.db.exec(`SELECT expected_cash FROM shifts WHERE id = '${safeShiftId}' LIMIT 1`)
+      this.db.exec('SELECT status, expected_cash FROM shifts WHERE id = ? LIMIT 1', [String(shiftId)])
     )[0];
     if (!shiftRow) {
       throw new Error('الوردية المحددة غير موجودة! لا يمكن خصم مصروف من الدرج.');
+    }
+    if (shiftRow.status !== 'OPEN') {
+      throw new Error('لا يمكن تسجيل مصروف على وردية مغلقة.');
     }
     const drawerAvailable = Number(shiftRow.expected_cash) || 0;
     if (parsedAmount > drawerAvailable + 0.009) {
@@ -3468,20 +3569,34 @@ class SQLiteService {
           [refundAmount, refundAmount, shiftId]
         );
       } else if (paymentMethod === 'آجل') {
-        this.db.run(
-          `UPDATE shifts
-           SET credit_sales = credit_sales - ?,
-               total_sales = total_sales - ?
-           WHERE id = ?`,
-          [refundAmount, refundAmount, shiftId]
-        );
-        if (origInvoice.customer_name) {
-          this._applyCreditRefund(
+        let creditApplied = refundAmount;
+        let excessCash = 0;
+        if (origInvoice.customer_name || origInvoice.customer_phone) {
+          const creditRes = this._applyCreditRefund(
             origInvoice.customer_name,
             refundAmount,
             refundId,
             nowIso,
-            `مرتجع آجل - فاتورة ${invoiceId}`
+            `مرتجع آجل - فاتورة ${invoiceId}`,
+            { customerPhone: origInvoice.customer_phone || '' }
+          );
+          if (creditRes) {
+            creditApplied = creditRes.creditApplied;
+            excessCash = creditRes.excessCash;
+          }
+        }
+        this.db.run(
+          `UPDATE shifts
+           SET credit_sales = credit_sales - ?,
+               cash_sales = cash_sales - ?,
+               total_sales = total_sales - ?
+           WHERE id = ?`,
+          [creditApplied, excessCash, refundAmount, shiftId]
+        );
+        if (excessCash > 0) {
+          this.db.run(
+            'UPDATE shifts SET expected_cash = opening_cash + cash_sales + debt_collections - petty_expenses WHERE id = ?',
+            [shiftId]
           );
         }
       } else if (paymentMethod === 'مختلط') {
@@ -3507,6 +3622,22 @@ class SQLiteService {
           }
         }
 
+        let creditApplied = refundCredit;
+        if (refundCredit > 0 && (origInvoice.customer_name || origInvoice.customer_phone)) {
+          const creditRes = this._applyCreditRefund(
+            origInvoice.customer_name,
+            refundCredit,
+            refundId,
+            nowIso,
+            `مرتجع آجل - فاتورة ${invoiceId}`,
+            { customerPhone: origInvoice.customer_phone || '' }
+          );
+          if (creditRes) {
+            creditApplied = creditRes.creditApplied;
+            refundCash = Math.round((refundCash + creditRes.excessCash) * 100) / 100;
+          }
+        }
+
         this.db.run(
           `UPDATE shifts
            SET cash_sales = cash_sales - ?,
@@ -3514,22 +3645,12 @@ class SQLiteService {
                visa_sales = visa_sales - ?,
                total_sales = total_sales - ?
            WHERE id = ?`,
-          [refundCash, refundCredit, refundCard, refundAmount, shiftId]
+          [refundCash, creditApplied, refundCard, refundAmount, shiftId]
         );
         this.db.run(
           'UPDATE shifts SET expected_cash = opening_cash + cash_sales + debt_collections - petty_expenses WHERE id = ?',
           [shiftId]
         );
-
-        if (refundCredit > 0 && origInvoice.customer_name) {
-          this._applyCreditRefund(
-            origInvoice.customer_name,
-            refundCredit,
-            refundId,
-            nowIso,
-            `مرتجع آجل - فاتورة ${invoiceId}`
-          );
-        }
       }
 
       // 4. Update Invoice Status if fully refunded
@@ -3771,8 +3892,15 @@ class SQLiteService {
       throw new Error('يوجد وردية مفتوحة حالياً! يجب إغلاقها بإدخال النقدية الفعلية أولاً.');
     }
 
+    const existingShift = this._formatRows(
+      this.db.exec('SELECT id FROM shifts WHERE id = ? LIMIT 1', [String(id || '')])
+    );
+    if (existingShift.length > 0) {
+      throw new Error(`معرف الوردية #${id} مستخدم مسبقاً ولا يمكن إعادة فتحه.`);
+    }
+
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO shifts (
+      INSERT INTO shifts (
         id, shift_number, cashier_name, opened_at, opening_cash,
         cash_sales, visa_sales, instapay_sales, credit_sales, total_sales,
         debt_collections, petty_expenses, expected_cash, actual_cash, discrepancy, status
@@ -4821,6 +4949,20 @@ class SQLiteService {
         if (sup) currentSupplierId = sup.id;
       }
 
+      // Reject duplicate paper supplier invoice numbers for the same supplier
+      const cleanSupInvNo = String(supplier_invoice_no || '').trim();
+      if (cleanSupInvNo && Number.isFinite(Number(currentSupplierId)) && Number(currentSupplierId) > 0) {
+        const dupPurchase = this._formatRows(
+          this.db.exec(
+            'SELECT id FROM purchases WHERE supplier_id = ? AND LOWER(TRIM(supplier_invoice_no)) = LOWER(TRIM(?)) LIMIT 1',
+            [Number(currentSupplierId), cleanSupInvNo]
+          )
+        );
+        if (dupPurchase.length > 0) {
+          throw new Error(`رقم فاتورة المورد [${cleanSupInvNo}] مسجل مسبقاً لهذا المورد.`);
+        }
+      }
+
       // 1. Insert Purchase Header (using recomputed totals, never trusting UI-supplied totals)
       const pStmt = this.db.prepare(`
         INSERT INTO purchases (
@@ -4904,7 +5046,7 @@ class SQLiteService {
       }
       itemStmt.free();
 
-      // 3. Update supplier balance if credit (parameterized SQL)
+      // 3. Update supplier balance if credit (parameterized SQL), or deduct cash from open shift
       const safeSupplierId = Number(currentSupplierId);
       const safeNetTotal = computedNetTotal;
       if (payment_method === 'آجل' && Number.isFinite(safeSupplierId) && safeSupplierId > 0) {
@@ -4912,6 +5054,19 @@ class SQLiteService {
           `UPDATE suppliers SET balance = balance + ? WHERE id = ?`,
           [safeNetTotal, safeSupplierId]
         );
+      } else if ((payment_method === 'كاش' || payment_method === 'نقدي') && activeShiftId && safeNetTotal > 0) {
+        const openShift = this._formatRows(
+          this.db.exec("SELECT id FROM shifts WHERE id = ? AND status = 'OPEN' LIMIT 1", [String(activeShiftId)])
+        );
+        if (openShift.length > 0) {
+          this.db.run(
+            `UPDATE shifts
+             SET petty_expenses = petty_expenses + ?,
+                 expected_cash = opening_cash + cash_sales + debt_collections - (petty_expenses + ?)
+             WHERE id = ?`,
+            [safeNetTotal, safeNetTotal, String(activeShiftId)]
+          );
+        }
       }
 
       this.db.run('COMMIT;');
@@ -5027,9 +5182,76 @@ class SQLiteService {
     this._requirePermission('canManageStock');
     const id = Number(itemId);
     if (!id) return false;
-    this.db.run(`DELETE FROM purchase_items WHERE id = ${id}`);
-    this.saveToDisk();
-    return true;
+
+    this.db.run('BEGIN TRANSACTION;');
+    try {
+      const pi = this._formatRows(
+        this.db.exec('SELECT id, purchase_id, medicine_id, quantity, bonus, total_net FROM purchase_items WHERE id = ? LIMIT 1', [id])
+      )[0];
+      if (!pi) {
+        this.db.run('ROLLBACK;');
+        return false;
+      }
+
+      const parentPurchase = pi.purchase_id
+        ? this._formatRows(
+            this.db.exec('SELECT id, supplier_id, payment_method, net_total, items_count FROM purchases WHERE id = ? LIMIT 1', [String(pi.purchase_id)])
+          )[0]
+        : null;
+
+      // Reverse the stock added by this purchase item
+      const medId = Number(pi.medicine_id);
+      const totalBoxes = Math.max(0, (Number(pi.quantity) || 0) + (Number(pi.bonus) || 0));
+      if (medId && totalBoxes > 0) {
+        const med = this._formatRows(
+          this.db.exec('SELECT stock_boxes, stock_strips, stock_units, strips_per_box, units_per_strip FROM medicines WHERE id = ? LIMIT 1', [medId])
+        )[0];
+        if (med) {
+          const spb = Math.max(1, Number(med.strips_per_box) || 1);
+          const ups = Math.max(1, Number(med.units_per_strip) || 1);
+          const currentBoxes = (Number(med.stock_boxes) || 0)
+            + (Number(med.stock_strips) || 0) / spb
+            + (Number(med.stock_units) || 0) / (spb * ups);
+          const next = Math.max(0, currentBoxes - totalBoxes);
+          const boxes = Math.floor(next + 1e-9);
+          const restUnits = Math.max(0, Math.round((next - boxes) * spb * ups + 1e-9));
+          const strips = Math.floor(restUnits / ups);
+          const units = Math.max(0, restUnits - strips * ups);
+          this.db.run(
+            'UPDATE medicines SET stock_boxes = ?, stock_strips = ?, stock_units = ? WHERE id = ?',
+            [boxes, strips, units, medId]
+          );
+        }
+      }
+
+      this.db.run('DELETE FROM purchase_items WHERE id = ?', [id]);
+
+      const lineNet = Math.max(0, Number(pi.total_net) || 0);
+      if (parentPurchase) {
+        this.db.run(
+          `UPDATE purchases
+           SET net_total = CASE WHEN net_total - ? < 0 THEN 0 ELSE ROUND(net_total - ?, 2) END,
+               items_count = CASE WHEN items_count - 1 < 0 THEN 0 ELSE items_count - 1 END
+           WHERE id = ?`,
+          [lineNet, lineNet, String(parentPurchase.id)]
+        );
+        if (parentPurchase.payment_method === 'آجل' && Number(parentPurchase.supplier_id) > 0 && lineNet > 0) {
+          this.db.run(
+            `UPDATE suppliers
+             SET balance = CASE WHEN balance - ? < 0 THEN 0 ELSE ROUND(balance - ?, 2) END
+             WHERE id = ?`,
+            [lineNet, lineNet, Number(parentPurchase.supplier_id)]
+          );
+        }
+      }
+
+      this.db.run('COMMIT;');
+      this.saveToDisk();
+      return true;
+    } catch (e) {
+      try { this.db.run('ROLLBACK;'); } catch (_) {}
+      throw e;
+    }
   }
 
   // Expiry batches are derived from received purchase items (real batches only).
@@ -5216,14 +5438,23 @@ class SQLiteService {
 
   async adjustMedicineStock(medicineId, boxDelta) {
     await this.init();
+    const actor = this._requirePermission('canManageStock');
     const id = Number(medicineId);
     const delta = Number(boxDelta) || 0;
     if (!id || !delta) return;
-    this.db.run(`
-      UPDATE medicines SET stock_boxes =
-        CASE WHEN stock_boxes + (${delta}) < 0 THEN 0 ELSE stock_boxes + (${delta}) END
-      WHERE id = ${id}
-    `);
+    this.db.run(
+      `UPDATE medicines SET stock_boxes =
+        CASE WHEN stock_boxes + (?) < 0 THEN 0 ELSE stock_boxes + (?) END
+      WHERE id = ?`,
+      [delta, delta, id]
+    );
+    this._recordAuditLogInternal(
+      actor.username || actor.full_name || 'system',
+      'STOCK_ADJUST',
+      'medicines',
+      String(id),
+      `تعديل رصيد الصنف #${id} بمقدار ${delta} علبة`
+    );
     this.saveToDisk();
     this._enqueueSync('stock_adjustment', id, 'UPDATE', { medicineId: id, boxDelta: delta });
   }
@@ -5235,11 +5466,13 @@ class SQLiteService {
    */
   async deductMedicineStockAcrossTiers(medicineId, boxDelta) {
     await this.init();
+    const actor = this._requirePermission('canManageStock');
     const id = Number(medicineId);
     const delta = Math.abs(Number(boxDelta) || 0);
     if (!id || !delta) return null;
     const row = (this._formatRows(this.db.exec(
-      `SELECT stock_boxes, stock_strips, stock_units, strips_per_box, units_per_strip FROM medicines WHERE id = ${id} LIMIT 1`
+      'SELECT stock_boxes, stock_strips, stock_units, strips_per_box, units_per_strip FROM medicines WHERE id = ? LIMIT 1',
+      [id]
     )) || [])[0];
     if (!row) return null;
     const spb = Math.max(1, Number(row.strips_per_box) || 1);
@@ -5255,6 +5488,13 @@ class SQLiteService {
     this.db.run(
       'UPDATE medicines SET stock_boxes = ?, stock_strips = ?, stock_units = ? WHERE id = ?',
       [boxes, strips, units, id]
+    );
+    this._recordAuditLogInternal(
+      actor.username || actor.full_name || 'system',
+      'STOCK_ADJUST',
+      'medicines',
+      String(id),
+      `خصم رصيد الصنف #${id} بمقدار ${delta} علبة`
     );
     this.saveToDisk();
     this._enqueueSync('stock_adjustment', id, 'UPDATE', { medicineId: id, boxDelta: -delta });
@@ -5295,15 +5535,16 @@ class SQLiteService {
 
   async adjustSupplierBalanceByName(supplierName, amountDelta) {
     await this.init();
+    this._requirePermission('canManageStock');
     const name = String(supplierName || '').trim();
     const delta = Number(amountDelta) || 0;
     if (!name || !delta) return;
-    const safeName = name.replace(/'/g, "''");
-    this.db.run(`
-      UPDATE suppliers SET balance =
-        CASE WHEN balance + (${delta}) < 0 THEN 0 ELSE balance + (${delta}) END
-      WHERE name = '${safeName}' OR name LIKE '%${safeName}%' OR '${safeName}' LIKE '%' || name || '%'
-    `);
+    this.db.run(
+      `UPDATE suppliers SET balance =
+        CASE WHEN balance + (?) < 0 THEN 0 ELSE ROUND(balance + (?), 2) END
+      WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))`,
+      [delta, delta, name]
+    );
     this.saveToDisk();
     this._enqueueSync('supplier_balance', name, 'ADJUST', { supplierName: name, amountDelta: delta });
   }

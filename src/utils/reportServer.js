@@ -153,7 +153,22 @@ export async function initReportServer(force = false) {
 
     const lanUrl = cleanBase(electronInfo?.lanUrl);
     const localUrl = cleanBase(electronInfo?.localUrl);
+    const serverToken = String(electronInfo?.token || '').trim();
     const autoBase = isPhoneReachable(lanUrl) ? lanUrl : '';
+
+    // Persist the embedded report server's authoritative token into PHARMACY_SETTINGS
+    // so LAN sync and LAN QR links always match userData/report-token.txt.
+    if (serverToken && typeof localStorage !== 'undefined') {
+      try {
+        const rawSettings = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}') || {};
+        if (rawSettings.reportToken !== serverToken) {
+          localStorage.setItem(
+            'PHARMACY_SETTINGS',
+            JSON.stringify({ ...rawSettings, reportToken: serverToken })
+          );
+        }
+      } catch (e) {}
+    }
 
     // Ask Electron whether a public Cloudflare tunnel is currently open.
     let tunnel = { url: '', running: false, available: false };
@@ -175,6 +190,7 @@ export async function initReportServer(force = false) {
       port: electronInfo?.port || null,
       lanUrl,
       localUrl,
+      token: serverToken,
       // Public tunnel URL (free, no account) — used for the QR when enabled.
       tunnelUrl: tunnelBase,
       tunnelRunning: !!tunnel.running,
@@ -195,6 +211,10 @@ export async function initReportServer(force = false) {
   } finally {
     initPromise = null;
   }
+}
+
+export async function getReportServerInfo(force = false) {
+  return initReportServer(force);
 }
 
 // Synchronous resolver used by the sync engine and QR builders.
@@ -301,13 +321,13 @@ export function getCloudSnapshotEndpoint() {
   const cloud = getPermanentReportBaseUrl();
   return cloud ? `${cloud}/api/pharmacy/snapshot` : '';
 }
-export function buildShiftReportUrl(shiftId, pharmacyId, baseOverride) {
+export function buildShiftReportUrl(shiftId, pharmacyId, baseOverride, tokenOverride) {
   const base = baseOverride || getPermanentReportBaseUrl() || getReportBaseUrl();
   if (!base || !shiftId) return '';
   const id = encodeURIComponent(String(shiftId));
   const pid = encodeURIComponent(String(pharmacyId || 'PHARMACY-LOCAL'));
   const settings = readSettings();
-  const token = String(settings.reportToken || '').trim();
+  const token = String(tokenOverride !== undefined ? tokenOverride : (settings.reportToken || '')).trim();
   const tokenPart = token ? `&token=${encodeURIComponent(token)}` : '';
   return `${base}/r/${id}?pharmacyId=${pid}${tokenPart}`;
 }
@@ -439,15 +459,16 @@ export async function resolveShiftReportUrl(shiftId, pharmacyId) {
 }
 
 // A second QR target for phones inside the pharmacy (same Wi-Fi, no
-// internet needed). Falls back to the permanent host when the LAN server is
-// not available.
+// internet needed). Uses the embedded server's token from report:info when
+// available, never minting an unrelated random token for LAN links.
 export async function resolveLocalReportUrl(shiftId, pharmacyId) {
+  const info = cachedInfo || getCachedReportInfo() || (await initReportServer().catch(() => null));
   const settings = readSettings();
   const pid = String(pharmacyId || settings.cloudPharmacyId || 'PHARMACY-LOCAL');
-  ensureCloudToken();
   const local = getLocalReportBaseUrl();
   if (!local) return '';
-  return buildShiftReportUrl(shiftId, pid, local);
+  const lanToken = String(info?.token || settings.reportToken || '').trim();
+  return buildShiftReportUrl(shiftId, pid, local, lanToken);
 }
 
 export function buildLiveReportsUrl(pharmacyId) {

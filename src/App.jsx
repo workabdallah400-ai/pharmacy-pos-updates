@@ -95,6 +95,14 @@ export default function App() {
   useEffect(() => {
     initReportServer()
       .then((info) => {
+        if (info?.token && typeof localStorage !== 'undefined') {
+          try {
+            const raw = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}') || {};
+            if (raw.reportToken !== info.token) {
+              localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify({ ...raw, reportToken: info.token }));
+            }
+          } catch (e) {}
+        }
         if (typeof window !== 'undefined' && info) {
           window.dispatchEvent(new CustomEvent('pharmacy:report-server-ready', { detail: info }));
         }
