@@ -90,6 +90,8 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
   const [syncStatus, setSyncStatus] = useState(null);
   const [syncRunning, setSyncRunning] = useState(false);
   const [reportServerInfo, setReportServerInfo] = useState(null);
+  const [allowForeignMachineRestore, setAllowForeignMachineRestore] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
   const [appInfo, setAppInfo] = useState({
     version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.5',
     packaged: false
@@ -534,6 +536,7 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
         return;
       }
       setSqliteRestore((prev) => ({ ...prev, info: res.info, error: '' }));
+      setAllowForeignMachineRestore(false);
       refreshCurrentDataCounts();
     } catch (e) {
       setSqliteRestore((prev) => ({ ...prev, error: e.message }));
@@ -552,6 +555,7 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
         return;
       }
       setSqliteRestore((prev) => ({ ...prev, info: res.info, error: '' }));
+      setAllowForeignMachineRestore(false);
       refreshCurrentDataCounts();
     } catch (e) {
       setSqliteRestore((prev) => ({ ...prev, error: e.message }));
@@ -559,7 +563,50 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
   };
 
   const handleCancelSqliteRestore = () => {
+    setAllowForeignMachineRestore(false);
     setSqliteRestore((prev) => ({ ...prev, info: null, error: '', progress: 0, copied: 0, total: 0 }));
+  };
+
+  const handleRotateReportToken = async () => {
+    if (!hasPermission(currentUser, 'canManageSettings') || rotatingToken) return;
+    const ipc = getElectronBridge();
+    if (!ipc) {
+      showToast('تدوير توكن التقارير متاح في تطبيق سطح المكتب فقط.');
+      return;
+    }
+    const ok = await confirmDialog({
+      title: 'تدوير توكن التقارير',
+      message:
+        'سيتم إنشاء توكن جديد للسيرفر المحلي وإبطال جميع روابط ورموز QR القديمة فوراً.\n' +
+        'هل تريد المتابعة؟',
+      confirmLabel: 'تدوير التوكن',
+      danger: true
+    });
+    if (!ok) return;
+
+    setRotatingToken(true);
+    try {
+      const res = await ipc.invoke('report:rotate-token');
+      if (!res?.ok || !res?.token) {
+        showToast(res?.error || 'تعذر تدوير توكن التقارير');
+        return;
+      }
+      setSettings((prev) => {
+        const next = { ...prev, lanReportToken: res.token };
+        try {
+          const saved = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}') || {};
+          localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify({ ...saved, lanReportToken: res.token }));
+        } catch (e) {}
+        return next;
+      });
+      const info = await initReportServer(true).catch(() => null);
+      if (info) setReportServerInfo(info);
+      showToast('تم تدوير توكن التقارير وإبطال الروابط القديمة بنجاح ✓');
+    } catch (e) {
+      showToast(e?.message || 'تعذر تدوير توكن التقارير');
+    } finally {
+      setRotatingToken(false);
+    }
   };
 
   const handleConfirmEStockImport = async () => {
@@ -635,6 +682,9 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
     const ipc = sqliteIpc();
     const info = sqliteRestore.info;
     if (!ipc || !info || sqliteRestore.busy) return;
+    if (info.machineIdMismatch === true && (!hasPermission(currentUser, 'canManageSettings') || !allowForeignMachineRestore)) {
+      return;
+    }
 
     const medicines = info.counts?.medicines;
     const detail = medicines != null ? ` (${Number(medicines).toLocaleString('en-US')} صنف)` : '';
@@ -682,7 +732,9 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
       try { await sqliteService.flushToDisk(); } catch (e) {}
       sqliteService.suspendPersistence();
 
-      const res = await ipc.invoke('backup:restore-sqlite', info.path);
+      const res = await ipc.invoke('backup:restore-sqlite', info.path, {
+        allowForeignMachine: Boolean(info.machineIdMismatch && allowForeignMachineRestore)
+      });
       if (!res?.ok) {
         sqliteService.resumePersistence();
         setSqliteRestore((prev) => ({ ...prev, busy: false, error: res?.error || 'فشلت الاستعادة' }));
@@ -1220,6 +1272,13 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
                 </label>
               </div>
 
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[11px] leading-relaxed p-3 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  نسخة JSON تحفظ بيانات الصيدلية فقط ولا تتضمن المستخدمين ولا الترخيص — عند الترحيل لجهاز جديد أنشئ الحسابات وفعّل الترخيص أولاً ثم استعد النسخة.
+                </span>
+              </div>
+
               {/* Restore from an SQLite backup (.bak / .db) */}
               <div className="bg-[#0B1220] p-4 rounded-2xl border border-[#23324D] space-y-3">
                 <div className="flex items-start justify-between gap-3">
@@ -1435,11 +1494,39 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
                           </div>
                         ))}
 
+                        {sqliteRestore.info.machineIdMismatch === true && (
+                          <div className="rounded-lg bg-amber-500/10 border border-amber-500/40 text-amber-200 text-[11px] leading-relaxed p-3 space-y-2">
+                            <div className="font-bold flex items-center gap-2">
+                              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                              <span>هذه النسخة تخص جهازاً آخر (هوية الجهاز بالنسخة لا تطابق هذا الجهاز).</span>
+                            </div>
+                            {hasPermission(currentUser, 'canManageSettings') ? (
+                              <label className="flex items-center gap-2 cursor-pointer text-amber-100 font-bold">
+                                <input
+                                  type="checkbox"
+                                  checked={allowForeignMachineRestore}
+                                  onChange={(e) => setAllowForeignMachineRestore(e.target.checked)}
+                                  className="w-4 h-4 rounded text-amber-500 bg-[#111A2B] border-[#23324D]"
+                                />
+                                <span>أنا مالك الصيدلية وأريد الترحيل لهذا الجهاز</span>
+                              </label>
+                            ) : (
+                              <div className="text-rose-300 font-bold">
+                                يتطلب الترحيل من جهاز آخر صلاحية إدارة الإعدادات (canManageSettings).
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="button"
                             onClick={handleConfirmSqliteRestore}
-                            disabled={(sqliteRestore.info.blocking || []).length > 0}
+                            disabled={
+                              (sqliteRestore.info.blocking || []).length > 0 ||
+                              (sqliteRestore.info.machineIdMismatch === true &&
+                                (!hasPermission(currentUser, 'canManageSettings') || !allowForeignMachineRestore))
+                            }
                             className="px-4 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 hover:border-rose-400 text-rose-300 text-[11px] font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             تأكيد الاستعادة واستبدال القاعدة الحالية
@@ -1808,6 +1895,25 @@ export function SettingsView({ onUpdatePharmacyName, onRevokeDevice, currentUser
                       className="w-5 h-5 rounded text-teal-500 bg-[#111A2B] border-[#23324D] focus:ring-teal-400"
                     />
                   </label>
+                  {hasPermission(currentUser, 'canManageSettings') && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg bg-[#0B1220] border border-[#23324D]">
+                      <div>
+                        <div className="text-xs font-bold text-white">أمان روابط التقارير المحلية (LAN / QR)</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          عند الاشتباه بتسريب رابط أو QR قديم، قم بتدوير التوكن لإبطال جميع الروابط السابقة فوراً.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRotateReportToken}
+                        disabled={rotatingToken}
+                        className="px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 hover:border-rose-400 text-rose-300 text-[11px] font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${rotatingToken ? 'animate-spin' : ''}`} />
+                        <span>تدوير توكن التقارير (إبطال الروابط/QR القديمة)</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-[#111A2B] p-4 rounded-xl border border-[#23324D] space-y-2">

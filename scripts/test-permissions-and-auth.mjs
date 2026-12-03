@@ -116,6 +116,13 @@ await test('POSView gates refund button with canRefund and SettingsView gates au
 
   const settingsSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'SettingsView.jsx'), 'utf8');
   assert.match(settingsSrc, /activeTab === ['"]audit['"] && .*canViewAuditLog/, 'SettingsView audit tab must check canViewAuditLog');
+  assert.match(settingsSrc, /تدوير توكن التقارير/, 'SettingsView must include report token rotation button (5.4)');
+  assert.match(settingsSrc, /أنا مالك الصيدلية وأريد الترحيل لهذا الجهاز/, 'SettingsView must include foreign-machine restore confirmation (5.1)');
+  assert.match(settingsSrc, /نسخة JSON تحفظ بيانات الصيدلية فقط ولا تتضمن المستخدمين ولا الترخيص/, 'SettingsView must include JSON backup scope note (5.3)');
+
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.cjs'), 'utf8');
+  assert.match(mainSrc, /report:rotate-token[\s\S]*reportServerInfo\(\)[\s\S]*token:\s*nextToken/, 'electron/main.cjs report:rotate-token must return token, lanUrl, and localUrl');
+  assert.match(mainSrc, /backup:restore-sqlite[\s\S]*allowForeignMachine/, 'electron/main.cjs backup:restore-sqlite must forward allowForeignMachine');
 });
 
 if (!process.exitCode) {

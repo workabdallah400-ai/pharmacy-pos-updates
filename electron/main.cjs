@@ -116,7 +116,8 @@ ipcMain.handle('report:rotate-token', async () => {
     } else {
       await startEmbeddedReportServer();
     }
-    return { ok: true, token: nextToken };
+    const info = reportServerInfo();
+    return { ok: true, ...info, token: nextToken };
   } catch (err) {
     return { ok: false, error: (err && err.message) || 'تعذر تدوير رمز الأمان.' };
   }
@@ -972,12 +973,16 @@ ipcMain.handle('backup:read-estock-catalog', async (_event, catalogPath) => {
   }
 });
 
-ipcMain.handle('backup:restore-sqlite', async (event, sourcePath) => {
+ipcMain.handle('backup:restore-sqlite', async (event, sourcePath, options = {}) => {
   const sender = event.sender;
   try {
+    const allowForeignMachine = Boolean(options && options.allowForeignMachine);
     const targetPath = getDatabasePath();
     if (!path.isAbsolute(String(sourcePath || ''))) {
       return { ok: false, error: 'مسار الملف غير صالح.' };
+    }
+    if (allowForeignMachine) {
+      console.warn('[AUDIT] backup:restore-sqlite invoked with allowForeignMachine=true for:', String(sourcePath));
     }
     const backupDir = path.join(path.dirname(targetPath), 'backups');
 
@@ -993,6 +998,7 @@ ipcMain.handle('backup:restore-sqlite', async (event, sourcePath) => {
       sourcePath: String(sourcePath),
       targetPath,
       backupDir,
+      allowForeignMachine,
       onProgress: (copied, total) => {
         if (sender && !sender.isDestroyed()) {
           sender.send('backup:restore-progress', { phase: 'copy', copied, total });

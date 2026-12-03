@@ -129,21 +129,37 @@ async function run() {
       assert.deepEqual(fs.readFileSync(livePath), liveDbBytes, 'Live DB must remain intact when backup lacks active admin/owner');
     });
 
-    await test('restoreSqlite rejects foreign machine_id backup (S4)', async () => {
+    await test('restoreSqlite rejects foreign machine_id backup by default, allows with allowForeignMachine: true, and still rejects no-admin DB (5.1)', async () => {
       const dir = path.join(tmpRoot, 'case-foreign-mid');
       fs.mkdirSync(dir, { recursive: true });
       const livePath = path.join(dir, 'pharmacy_pos.db');
       const foreignPath = path.join(dir, 'foreign.db');
+      const foreignNoAdminPath = path.join(dir, 'foreign-no-admin.db');
       const localBytes = await makeValidPharmacyDb('local-med', { machineId: 'EGYP-1111-2222-3333' });
       const foreignBytes = await makeValidPharmacyDb('foreign-med', { machineId: 'EGYP-9999-8888-7777' });
+      const foreignNoAdminBytes = await makeValidPharmacyDb('foreign-no-admin', { withAdmin: false, machineId: 'EGYP-9999-8888-7777' });
       fs.writeFileSync(livePath, localBytes);
       fs.writeFileSync(foreignPath, foreignBytes);
+      fs.writeFileSync(foreignNoAdminPath, foreignNoAdminBytes);
 
+      // Blocked by default
       await assert.rejects(
         () => backupRestore.restoreSqlite({ sourcePath: foreignPath, targetPath: livePath }),
         /جهاز|صيدلية أخرى|هوية/i
       );
       assert.deepEqual(fs.readFileSync(livePath), localBytes, 'Live DB must remain intact when backup machine_id differs');
+
+      // Still rejects DB without active admin even when allowForeignMachine: true
+      await assert.rejects(
+        () => backupRestore.restoreSqlite({ sourcePath: foreignNoAdminPath, targetPath: livePath, allowForeignMachine: true }),
+        /مدير|admin|مالك/i
+      );
+
+      // Succeeds when allowForeignMachine: true on valid DB with active admin
+      const backupDir = path.join(dir, 'backups');
+      const res = await backupRestore.restoreSqlite({ sourcePath: foreignPath, targetPath: livePath, backupDir, allowForeignMachine: true });
+      assert.equal(res.ok, true);
+      assert.deepEqual(fs.readFileSync(livePath), foreignBytes, 'Live DB must be updated when allowForeignMachine: true');
     });
 
     await test('backupRestore.cjs keeps oldPath until AFTER post-restore checks and removes sidecars after swap', async () => {
