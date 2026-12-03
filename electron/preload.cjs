@@ -5,8 +5,6 @@
  * are exposed to the React renderer via `window.pharmacyElectron`.
  */
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
-const crypto = require('crypto');
-const { getHardwareMachineId } = require('./hardwareId.cjs');
 
 const ALLOWED_INVOKE_CHANNELS = new Set([
   'app:version',
@@ -15,6 +13,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'app:update-install',
   'report:info',
   'report:restart',
+  'report:rotate-token',
   'report:tunnelUrl',
   'report:startTunnel',
   'report:stopTunnel',
@@ -72,7 +71,7 @@ function getWrappedListener(channel, listener, create = false) {
 
 let cachedHwId = '';
 try {
-  cachedHwId = getHardwareMachineId();
+  cachedHwId = ipcRenderer.sendSync('security:get-hardware-id') || '';
 } catch (_) {
   cachedHwId = '';
 }
@@ -114,6 +113,11 @@ contextBridge.exposeInMainWorld('pharmacyElectron', {
     } catch (_) {}
   },
   getHardwareMachineId() {
+    if (!cachedHwId) {
+      try {
+        cachedHwId = ipcRenderer.sendSync('security:get-hardware-id') || '';
+      } catch (_) {}
+    }
     return cachedHwId;
   },
   verifyEd25519(jwkPublicKey, signatureBytes, messageBytes) {
@@ -121,10 +125,13 @@ contextBridge.exposeInMainWorld('pharmacyElectron', {
       if (!jwkPublicKey || jwkPublicKey.kty !== 'OKP' || jwkPublicKey.crv !== 'Ed25519' || !jwkPublicKey.x) {
         return false;
       }
-      const pubKey = crypto.createPublicKey({ key: jwkPublicKey, format: 'jwk' });
-      const sigBuf = Buffer.from(signatureBytes);
-      const msgBuf = Buffer.from(messageBytes);
-      return Boolean(crypto.verify(null, msgBuf, pubKey, sigBuf));
+      return Boolean(
+        ipcRenderer.sendSync('security:verify-ed25519', {
+          jwkPublicKey,
+          signatureBytes: Array.from(signatureBytes || []),
+          messageBytes: Array.from(messageBytes || [])
+        })
+      );
     } catch (_) {
       return false;
     }

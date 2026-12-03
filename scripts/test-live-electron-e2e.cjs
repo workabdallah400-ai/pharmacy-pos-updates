@@ -152,8 +152,8 @@ async function main() {
         };
         if (inputs[0]) setVal(inputs[0], 'مدير الاختبار');
         if (inputs[1]) setVal(inputs[1], 'admin');
-        if (inputs[2]) setVal(inputs[2], '123456');
-        if (inputs[3]) setVal(inputs[3], '123456');
+        if (inputs[2]) setVal(inputs[2], 'Admin@1234');
+        if (inputs[3]) setVal(inputs[3], 'Admin@1234');
       })()`);
       await clickByText(cdp, 'button[type="submit"]', 'إنشاء');
       await sleep(1500);

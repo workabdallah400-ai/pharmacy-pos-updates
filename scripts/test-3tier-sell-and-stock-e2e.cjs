@@ -117,8 +117,8 @@ async function main() {
       };
       setVal(inputs[0], 'د. اختبار الثلاثي');
       setVal(inputs[1], 'admin3tier');
-      setVal(inputs[2], '123456');
-      setVal(inputs[3], '123456');
+      setVal(inputs[2], 'Admin@1234');
+      setVal(inputs[3], 'Admin@1234');
     })()`);
     await clickByText(cdp, 'button[type="submit"]', 'إنشاء');
     await waitForText(cdp, 'نقطة البيع والكاشير', 15000);

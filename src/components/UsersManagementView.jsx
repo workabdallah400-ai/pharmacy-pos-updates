@@ -19,6 +19,7 @@ const DEFAULT_PERMISSIONS_BY_ROLE = {
     canViewReports: true,
     canManageUsers: true,
     canCloseShift: true,
+    canManageCash: true,
     canManageStock: true,
     canViewProfits: true,
     canManageSettings: true,
@@ -34,6 +35,7 @@ const DEFAULT_PERMISSIONS_BY_ROLE = {
     canViewReports: true,
     canManageUsers: false,
     canCloseShift: true,
+    canManageCash: false,
     canManageStock: true,
     canViewProfits: true,
     canManageSettings: false,
@@ -49,6 +51,7 @@ const DEFAULT_PERMISSIONS_BY_ROLE = {
     canViewReports: false,
     canManageUsers: false,
     canCloseShift: true,
+    canManageCash: false,
     canManageStock: false,
     canViewProfits: false,
     canManageSettings: false,
@@ -71,7 +74,8 @@ const PERMISSION_GROUPS = [
       { key: 'canEditPrice', label: 'تعديل أسعار الأدوية', icon: '💲' },
       { key: 'canDeleteItem', label: 'حذف أصناف من السلة والمخزن', icon: '❌' },
       { key: 'canRefund', label: 'تسجيل مرتجعات بيع للعملاء', icon: '🔄' },
-      { key: 'canCloseShift', label: 'فتح وتقفيل الورديات', icon: '🔒' }
+      { key: 'canCloseShift', label: 'فتح وتقفيل الورديات', icon: '🔒' },
+      { key: 'canManageCash', label: 'تسجيل المصروفات النقدية وتحصيل الديون', icon: '💵' }
     ]
   },
   {
@@ -282,7 +286,7 @@ function UserForm({ existingUser = null, currentUser, onSave, onCancel }) {
                   dir="ltr"
                   value={formData.password}
                   onChange={(e) => setFormData(p => ({ ...p, password: e.target.value }))}
-                  placeholder={isEdit ? 'اتركها فارغة للإبقاء' : '4 خانات على الأقل (أرقام/حروف)'}
+                  placeholder={isEdit ? 'اتركها فارغة للإبقاء' : '8 خانات على الأقل (يُسمح بالحروف والأرقام والرموز)'}
                   className="w-full bg-[#0B1220] border border-[#23324D] focus:border-teal-400 rounded-xl pr-9 pl-9 py-2.5 text-sm text-white font-mono focus:outline-none"
                 />
                 <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-teal-400" aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'} aria-pressed={showPassword}>
@@ -290,7 +294,7 @@ function UserForm({ existingUser = null, currentUser, onSave, onCancel }) {
                 </button>
               </div>
               <p className="text-[10px] text-slate-500">
-                4 خانات على الأقل (أرقام فقط أو حروف فقط أو كلاهما، بدون رموز).
+                8 خانات على الأقل (يُسمح بالحروف والأرقام والرموز).
               </p>
             </div>
 

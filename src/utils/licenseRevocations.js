@@ -8,7 +8,7 @@
  * this source tree, even if the customer never enters the REVOKE code and
  * never connects to the internet.
  */
-export const BUNDLED_REVOCATIONS_VERSION = "2026-12-03T21:39:40.020Z";
+export const BUNDLED_REVOCATIONS_VERSION = "2026-12-03T22:03:00.530Z";
 
 /** @type {Record<string, { mid: string, lid?: string, reason?: string, iat: number }>} */
 export const BUNDLED_REVOCATIONS = {

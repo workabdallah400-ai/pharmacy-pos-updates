@@ -73,11 +73,21 @@ await test('validatePasswordPolicy rejects FORBIDDEN_PASSWORDS and password matc
     const res = validatePasswordPolicy(bad, 'someuser');
     assert.equal(res.valid, false, `Forbidden password "${bad}" must be rejected`);
   }
-  const sameAsUser = validatePasswordPolicy('Ahmed99', 'ahmed99');
+  const sameAsUser = validatePasswordPolicy('Ahmed999', 'ahmed999');
   assert.equal(sameAsUser.valid, false, 'Password identical to username must be rejected');
 
-  const good = validatePasswordPolicy('Pharma2026', 'ahmed99');
+  const good = validatePasswordPolicy('Pharma@2026', 'ahmed99');
   assert.equal(good.valid, true);
+});
+
+await test('canManageCash defaults to false for cashier/pharmacist and true for admin (S5/S6)', async () => {
+  const { DEFAULT_ROLE_PERMISSIONS } = await import('../src/utils/permissions.js');
+  assert.equal(DEFAULT_ROLE_PERMISSIONS.admin.canManageCash, true, 'admin must have canManageCash=true');
+  assert.equal(DEFAULT_ROLE_PERMISSIONS.pharmacist.canManageCash, false, 'pharmacist must have canManageCash=false');
+  assert.equal(DEFAULT_ROLE_PERMISSIONS.cashier.canManageCash, false, 'cashier must have canManageCash=false');
+  assert.equal(hasPermission({ role: 'cashier', permissions: {} }, 'canManageCash'), false);
+  assert.equal(hasPermission({ role: 'pharmacist', permissions: {} }, 'canManageCash'), false);
+  assert.equal(hasPermission({ role: 'admin', permissions: {} }, 'canManageCash'), true);
 });
 
 await test('verifyPassword rejects tampered PBKDF2 iteration counts (< 10000 or > 2000000)', async () => {

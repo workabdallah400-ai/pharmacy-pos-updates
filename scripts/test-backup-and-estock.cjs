@@ -17,7 +17,7 @@ const ROOT = path.resolve(__dirname, '..');
 const backupRestore = require(path.join(ROOT, 'electron', 'backupRestore.cjs'));
 const estockBackup = require(path.join(ROOT, 'electron', 'estockBackup.cjs'));
 
-async function makeValidPharmacyDb(label = 'live', { withAdmin = true } = {}) {
+async function makeValidPharmacyDb(label = 'live', { withAdmin = true, machineId = '' } = {}) {
   const SQL = await initSqlJs({
     locateFile: (file) => path.join(ROOT, 'node_modules', 'sql.js', 'dist', file)
   });
@@ -32,6 +32,10 @@ async function makeValidPharmacyDb(label = 'live', { withAdmin = true } = {}) {
   }
   db.run('CREATE TABLE invoices (id TEXT PRIMARY KEY, total_retail REAL);');
   db.run('CREATE TABLE shifts (id TEXT PRIMARY KEY, status TEXT);');
+  if (machineId) {
+    db.run('CREATE TABLE system_license (id INTEGER PRIMARY KEY, machine_id TEXT, license_status TEXT);');
+    db.run("INSERT INTO system_license (id, machine_id, license_status) VALUES (1, ?, 'LIFETIME');", [machineId]);
+  }
   const bytes = Buffer.from(db.export());
   db.close();
   return bytes;
@@ -123,6 +127,23 @@ async function run() {
         /مدير|admin|مالك/i
       );
       assert.deepEqual(fs.readFileSync(livePath), liveDbBytes, 'Live DB must remain intact when backup lacks active admin/owner');
+    });
+
+    await test('restoreSqlite rejects foreign machine_id backup (S4)', async () => {
+      const dir = path.join(tmpRoot, 'case-foreign-mid');
+      fs.mkdirSync(dir, { recursive: true });
+      const livePath = path.join(dir, 'pharmacy_pos.db');
+      const foreignPath = path.join(dir, 'foreign.db');
+      const localBytes = await makeValidPharmacyDb('local-med', { machineId: 'EGYP-1111-2222-3333' });
+      const foreignBytes = await makeValidPharmacyDb('foreign-med', { machineId: 'EGYP-9999-8888-7777' });
+      fs.writeFileSync(livePath, localBytes);
+      fs.writeFileSync(foreignPath, foreignBytes);
+
+      await assert.rejects(
+        () => backupRestore.restoreSqlite({ sourcePath: foreignPath, targetPath: livePath }),
+        /جهاز|صيدلية أخرى|هوية/i
+      );
+      assert.deepEqual(fs.readFileSync(livePath), localBytes, 'Live DB must remain intact when backup machine_id differs');
     });
 
     await test('backupRestore.cjs keeps oldPath until AFTER post-restore checks and removes sidecars after swap', async () => {

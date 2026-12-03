@@ -17,29 +17,20 @@ export const FORBIDDEN_PASSWORDS = [
 ];
 
 /**
- * Validates password strength policy according to user requirements:
- *  - At least 4 characters long (letters only, numbers only, or letters and numbers).
- *  - No symbols or special characters allowed.
- *  - Supports English and Arabic letters and digits.
+ * Validates password strength policy:
+ *  - At least 8 characters long.
+ *  - Allows English and Arabic letters, digits, and symbols/special characters.
+ *  - Rejects whitespace-only passwords and common weak passwords.
  *  - Maximum length: 64 characters.
  */
 export function validatePasswordPolicy(password, username = '') {
   const pwd = String(password || '');
 
-  if (pwd.length < 4) {
-    return { valid: false, error: 'كلمة المرور يجب ألا تقل عن 4 خانات (أرقام أو حروف).' };
+  if (pwd.length < 8 || !pwd.trim()) {
+    return { valid: false, error: 'كلمة المرور يجب ألا تقل عن 8 خانات (يُسمح بالحروف والأرقام والرموز).' };
   }
   if (pwd.length > 64) {
     return { valid: false, error: 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة).' };
-  }
-
-  // Only letters and numbers allowed (English, Arabic letters, standard and Arabic digits) - no symbols
-  const alphanumericNoSymbolsRegex = /^[\p{L}\p{N}]+$/u;
-  if (!alphanumericNoSymbolsRegex.test(pwd)) {
-    return {
-      valid: false,
-      error: 'كلمة المرور يجب أن تتكون من أرقام أو حروف فقط بدون رموز خاصة.'
-    };
   }
 
   const lowerPwd = pwd.toLowerCase();

@@ -25,7 +25,8 @@ async function main() {
     const src = fs.readFileSync(path.join(process.cwd(), 'electron', 'main.cjs'), 'utf8');
     assert.match(src, /nodeIntegration:\s*false/, 'main.cjs must set nodeIntegration: false');
     assert.match(src, /contextIsolation:\s*true/, 'main.cjs must set contextIsolation: true');
-    assert.match(src, /sandbox:\s*false/, 'main.cjs must set sandbox: false so preload.cjs can load hardwareId.cjs & crypto');
+    assert.match(src, /sandbox:\s*true/, 'main.cjs must set sandbox: true');
+    assert.match(src, /webSecurity:\s*true/, 'main.cjs must set webSecurity: true');
     assert.match(src, /preload:\s*path\.join\(__dirname,\s*['"]preload\.cjs['"]\)/, 'main.cjs must attach electron/preload.cjs');
   });
 

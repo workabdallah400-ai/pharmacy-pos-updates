@@ -50,13 +50,14 @@ assert.strictEqual(legacyCheck.valid, true, 'Legacy hash must be recognized');
 assert.strictEqual(legacyCheck.needsRehash, true, 'Legacy hash must flag needsRehash = true');
 console.log('✅ Legacy hash accepted and triggers needsRehash');
 
-// 5. validatePasswordPolicy checks (minimum 4 characters, letters/numbers only, no symbols)
-assert.strictEqual(validatePasswordPolicy('123', 'admin').valid, false); // < 4 chars
-assert.strictEqual(validatePasswordPolicy('1234', 'admin').valid, true); // 4 digits
-assert.strictEqual(validatePasswordPolicy('abcd', 'user').valid, true); // 4 letters
+// 5. validatePasswordPolicy checks (minimum 8 characters, symbols allowed, whitespace-only rejected)
+assert.strictEqual(validatePasswordPolicy('1234567', 'admin').valid, false); // < 8 chars
+assert.strictEqual(validatePasswordPolicy('        ', 'admin').valid, false); // whitespace-only
+assert.strictEqual(validatePasswordPolicy('48291736', 'admin').valid, true); // 8 digits (non-forbidden)
+assert.strictEqual(validatePasswordPolicy('abcdefgh', 'user').valid, true); // 8 letters
 assert.strictEqual(validatePasswordPolicy('Pass1234', 'user').valid, true); // letters & numbers
-assert.strictEqual(validatePasswordPolicy('pass@123', 'user').valid, false); // has symbol @
-assert.strictEqual(validatePasswordPolicy('كلمة123', 'user').valid, true); // arabic letters & numbers
+assert.strictEqual(validatePasswordPolicy('pass@123', 'user').valid, true); // 8 chars with symbol @ allowed
+assert.strictEqual(validatePasswordPolicy('كلمة12345', 'user').valid, true); // arabic letters & numbers (>= 8)
 console.log('✅ validatePasswordPolicy enforcement tested');
 
 // 6. Golden Vector test with fixed salt (10,000 iterations for fast test vector)

@@ -3076,7 +3076,7 @@ class SQLiteService {
 
   async collectCustomerPayment(customerId, amountPaid, receiptData) {
     await this.init();
-    this._requirePermission('canCloseShift');
+    this._requirePermission('canManageCash');
     const actor = this._requireAuth();
     this.db.run('BEGIN TRANSACTION;');
 
@@ -3154,7 +3154,7 @@ class SQLiteService {
 
   async recordExpense(amount, reason, shiftId, cashierName = '') {
     await this.init();
-    this._requirePermission('canCloseShift');
+    this._requirePermission('canManageCash');
     const actor = this._requireAuth();
     const parsedAmount = parseFloat(amount) || 0;
     if (!shiftId) {
@@ -5575,43 +5575,26 @@ class SQLiteService {
   async exportAllData() {
     await this.init();
     this._requirePermission('canManageSettings');
-    const redactedColumnsByTable = {
-      app_users: new Set(['password_hash']),
-      system_license: new Set(['license_key'])
-    };
+    // Exclude app_users and system_license so credentials/licenses are never
+    // exported and JSON restore preserves the target device's users & license.
     const tables = [
       // Inventory & commercial data
       'medicines', 'suppliers', 'customers', 'customer_ledger',
       'invoices', 'invoice_items', 'sale_refunds',
-      'shifts', 'purchases', 'purchase_items', 'expenses',
+      'shifts', 'purchases', 'purchase_items', 'expenses', 'fixed_expenses',
       'supplier_returns', 'stock_takes', 'expiry_batches',
-      // Security & licensing
-      'app_users', 'audit_logs', 'system_license', 'license_revocations',
-      'sync_queue'
+      // Logs & sync
+      'audit_logs', 'sync_queue'
     ];
     const data = {};
     for (const table of tables) {
       try {
         const res = this.db.exec(`SELECT * FROM ${table}`);
         if (res && res.length > 0) {
-          const redacted = redactedColumnsByTable[table];
-          if (redacted) {
-            const keepIndices = [];
-            const columns = [];
-            res[0].columns.forEach((col, idx) => {
-              if (!redacted.has(col)) {
-                keepIndices.push(idx);
-                columns.push(col);
-              }
-            });
-            const rows = res[0].values.map((row) => keepIndices.map((idx) => row[idx]));
-            data[table] = { columns, rows };
-          } else {
-            data[table] = {
-              columns: res[0].columns,
-              rows: res[0].values
-            };
-          }
+          data[table] = {
+            columns: res[0].columns,
+            rows: res[0].values
+          };
         } else {
           data[table] = { columns: [], rows: [] };
         }
@@ -5624,10 +5607,7 @@ class SQLiteService {
 
   async importAllData(data) {
     await this.init();
-    const actor = this._requireAuth();
-    if (actor.role !== 'admin') {
-      throw new Error('عذراً، استعادة النسخة الاحتياطية مخصصة لمدير النظام فقط.');
-    }
+    this._requirePermission('canManageSettings');
     if (!data || typeof data !== 'object') throw new Error('ملف النسخة الاحتياطية غير صالح');
 
     const medPayload = data.medicines;
@@ -5640,9 +5620,12 @@ class SQLiteService {
       try { baked = await this._loadBakedCatalog(); } catch (e) { baked = null; }
     }
 
+    const PROTECTED_TABLES = new Set(['app_users', 'system_license', 'license_revocations']);
+
     this.db.run('BEGIN TRANSACTION;');
     try {
       for (const [table, payload] of Object.entries(data)) {
+        if (PROTECTED_TABLES.has(table)) continue; // Preserve device users & license
         if (table === 'medicines' && hasMedicines) continue; // merged below
         if (!payload || !Array.isArray(payload.columns) || !Array.isArray(payload.rows)) continue;
         if (payload.columns.length === 0) continue;

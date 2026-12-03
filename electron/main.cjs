@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, ipcMain, dialog, powerMonitor } = require('ele
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { getHardwareMachineId } = require('./hardwareId.cjs');
 const backupRestore = require('./backupRestore.cjs');
 const estockBackup = require('./estockBackup.cjs');
 const dbStorage = require('./dbStorage.cjs');
@@ -102,6 +103,46 @@ ipcMain.handle('report:restart', async () => {
   reportServer = null;
   await startEmbeddedReportServer();
   return reportServerInfo();
+});
+
+ipcMain.handle('report:rotate-token', async () => {
+  try {
+    const nextToken = crypto.randomBytes(16).toString('hex');
+    const tokenFile = path.join(app.getPath('userData'), 'report-token.txt');
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, `${nextToken}\n`, { encoding: 'utf8', mode: 0o600 });
+    if (reportServer && typeof reportServer.rotateToken === 'function') {
+      reportServer.rotateToken(nextToken);
+    } else {
+      await startEmbeddedReportServer();
+    }
+    return { ok: true, token: nextToken };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'تعذر تدوير رمز الأمان.' };
+  }
+});
+
+ipcMain.on('security:get-hardware-id', (event) => {
+  try {
+    event.returnValue = getHardwareMachineId();
+  } catch (_) {
+    event.returnValue = '';
+  }
+});
+
+ipcMain.on('security:verify-ed25519', (event, { jwkPublicKey, signatureBytes, messageBytes } = {}) => {
+  try {
+    if (!jwkPublicKey || jwkPublicKey.kty !== 'OKP' || jwkPublicKey.crv !== 'Ed25519' || !jwkPublicKey.x) {
+      event.returnValue = false;
+      return;
+    }
+    const pubKey = crypto.createPublicKey({ key: jwkPublicKey, format: 'jwk' });
+    const sigBuf = Buffer.from(signatureBytes || []);
+    const msgBuf = Buffer.from(messageBytes || []);
+    event.returnValue = Boolean(crypto.verify(null, msgBuf, pubKey, sigBuf));
+  } catch (_) {
+    event.returnValue = false;
+  }
 });
 
 // --- CLOUDFLARE QUICK TUNNEL (free public URL, no account) ----------------
@@ -512,7 +553,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
       webSecurity: true,
       backgroundThrottling: false
@@ -848,7 +889,9 @@ ipcMain.handle('backup:inspect-sqlite', async (_event, filePath) => {
     return analyzeEStockBackup(file, null);
   }
   try {
-    const info = await backupRestore.inspectSqlite(file);
+    let expectedMachineId = '';
+    try { expectedMachineId = getHardwareMachineId(); } catch (_) {}
+    const info = await backupRestore.inspectSqlite(file, { expectedMachineId });
     return { ok: true, info };
   } catch (e) {
     return { ok: false, error: e.message || 'تعذر قراءة الملف.' };

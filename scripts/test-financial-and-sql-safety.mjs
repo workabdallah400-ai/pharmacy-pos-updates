@@ -377,6 +377,61 @@ await test('closeShift rejects null/empty/negative actual_cash and openShift rej
   );
 });
 
+await test('JSON Backup Round-Trip: exportAllData -> importAllData preserves owner login & license while restoring business data', async () => {
+  const { hashPassword } = await import('../src/utils/password.js');
+  const svc1 = await createFreshSqliteService();
+  insertMed(svc1, 501, { priceBox: 120, stockBoxes: 8 });
+  const exported = await svc1.exportAllData();
+  assert.equal(exported.app_users, undefined, 'exportAllData must exclude app_users');
+  assert.equal(exported.system_license, undefined, 'exportAllData must exclude system_license');
+
+  const svc2 = await createFreshSqliteService();
+  const ownerHash = await hashPassword('Owner@1234');
+  svc2.db.run(
+    `INSERT INTO app_users (id, username, password_hash, full_name, role, is_active, is_owner, permissions)
+     VALUES (1, 'owner_keep', ?, 'Owner Keep', 'admin', 1, 1, '{}')`,
+    [ownerHash]
+  );
+  svc2.db.run(
+    `INSERT INTO system_license (id, machine_id, license_status, license_key)
+     VALUES (1, 'EGYP-KEEP-1111-2222', 'LIFETIME', 'LIC2.KEEP.TOKEN')`
+  );
+
+  await svc2.importAllData(exported);
+
+  const loginRes = await svc2.loginUser('owner_keep', 'Owner@1234');
+  assert.equal(loginRes.success, true, 'Owner login must still work after JSON restore');
+  const licRows = svc2._formatRows(svc2.db.exec('SELECT machine_id, license_key FROM system_license'));
+  assert.equal(licRows.length, 1);
+  assert.equal(licRows[0].machine_id, 'EGYP-KEEP-1111-2222', 'License must remain intact after JSON restore');
+  const medRows = svc2._formatRows(svc2.db.exec('SELECT trade_name, stock_boxes FROM medicines WHERE id = 501'));
+  assert.equal(medRows.length, 1);
+  assert.equal(medRows[0].stock_boxes, 8, 'Business data (medicines) must be restored');
+});
+
+await test('S5/S6: default cashier (canCloseShift=true, canManageCash=false) is blocked from recordExpense & collectCustomerPayment', async () => {
+  const svc = await createFreshSqliteService();
+  insertShift(svc, 'SH-CASH-RBAC', { openingCash: 300 });
+  svc.db.run(`INSERT INTO customers (id, name, phone, balance, credit_limit) VALUES (9, 'عميل دين', '0109', 200, 500)`);
+  svc.setCurrentUser({
+    id: 12,
+    username: 'cashier_def',
+    full_name: 'Default Cashier',
+    role: 'cashier',
+    is_owner: 0,
+    permissions: { canCloseShift: true, canManageCash: false }
+  });
+
+  await assert.rejects(
+    () => svc.recordExpense(50, 'قهوة', 'SH-CASH-RBAC', 'Default Cashier'),
+    /canManageCash|الصلاحية/i
+  );
+  await assert.rejects(
+    () => svc.collectCustomerPayment(9, 100, { paymentMethod: 'كاش' }),
+    /canManageCash|الصلاحية/i
+  );
+});
+
 if (!process.exitCode) {
   console.log(`\n🎉 All ${passed} financial & SQL safety tests passed!`);
 }

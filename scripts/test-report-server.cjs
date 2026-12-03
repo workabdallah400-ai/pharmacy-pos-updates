@@ -231,6 +231,14 @@ const INVOICE = {
     check('snapshot with outOfStock', withStock.status === 200, `status ${withStock.status}`);
     const stockDay = await get('/d/1999-01-01?pharmacyId=PH-STOCK-01', tok);
     check('outOfStock reaches the daily report', stockDay.body.includes('صنف ناقص للاختبار'));
+
+    // S7: Token rotation immediately invalidates old token (401) and accepts new token (200).
+    const rotatedTok = instance.rotateToken();
+    check('rotateToken returns new non-empty token', typeof rotatedTok === 'string' && rotatedTok.length >= 16 && rotatedTok !== tok);
+    const oldTokAfterRotate = await get(`/?pharmacyId=${PHARMACY}`, tok);
+    check('old token rejected with 401 after rotateToken()', oldTokAfterRotate.status === 401, `status ${oldTokAfterRotate.status}`);
+    const newTokAfterRotate = await get(`/?pharmacyId=${PHARMACY}`, rotatedTok);
+    check('new token accepted with 200 after rotateToken()', newTokAfterRotate.status === 200, `status ${newTokAfterRotate.status}`);
   } finally {
     try { instance.server.close(); } catch (e) {}
     try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (e) {}

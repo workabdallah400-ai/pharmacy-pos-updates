@@ -1,8 +1,8 @@
-version: 1.5.18
+version: 1.5.19
 files:
-  - url: PharmacyPOS-Setup-v1.5.18.exe
-    sha512: 5XG0394DMrsMD/uN4I4D+WjFligtXUljiXNfreTpjEtX4ydG8Z/ijnPD+SmxZLpKMBf4fate47703YWRtkYqpA==
-    size: 84903484
-path: PharmacyPOS-Setup-v1.5.18.exe
-sha512: 5XG0394DMrsMD/uN4I4D+WjFligtXUljiXNfreTpjEtX4ydG8Z/ijnPD+SmxZLpKMBf4fate47703YWRtkYqpA==
-releaseDate: '2026-12-03T21:41:22.280Z'
+  - url: PharmacyPOS-Setup-v1.5.19.exe
+    sha512: iWy6FwpicD7MumgVmETNRp2D1z7WMNYqb/q+FprXFh8OlWv+Q/WKdSPuHLDasX5F2BYP+NughXyVoXpQEqSgDQ==
+    size: 84903563
+path: PharmacyPOS-Setup-v1.5.19.exe
+sha512: iWy6FwpicD7MumgVmETNRp2D1z7WMNYqb/q+FprXFh8OlWv+Q/WKdSPuHLDasX5F2BYP+NughXyVoXpQEqSgDQ==
+releaseDate: '2026-12-03T22:04:28.200Z'

@@ -124,11 +124,31 @@ function loadSqlJs() {
   return sqlJsPromise;
 }
 
+async function readDbMachineId(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return '';
+    const stat = fs.statSync(filePath);
+    if (stat.size > DEEP_SCAN_LIMIT) return '';
+    const SQLSync = await loadSqlJs();
+    const db = new SQLSync.Database(fs.readFileSync(filePath));
+    try {
+      const hasLicense = db.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='system_license'");
+      if (!hasLicense[0]?.values?.length) return '';
+      const mid = db.exec('SELECT machine_id FROM system_license LIMIT 1')[0]?.values?.[0]?.[0];
+      return String(mid || '').trim();
+    } finally {
+      try { db.close(); } catch (_) {}
+    }
+  } catch (_) {
+    return '';
+  }
+}
+
 /**
  * Full inspection: structure + table list + row counts + integrity check.
  * Uses sql.js (already a production dependency) inside the main process.
  */
-async function inspectSqlite(filePath) {
+async function inspectSqlite(filePath, { expectedMachineId = '' } = {}) {
   const structure = checkSqliteStructure(filePath);
   const name = path.basename(filePath);
   const stat = fs.statSync(filePath);
@@ -142,6 +162,8 @@ async function inspectSqlite(filePath) {
     modifiedAt: stat.mtime.toISOString(),
     deep: false,
     integrity: 'skipped',
+    machineId: '',
+    machineIdMismatch: false,
     tables: {},
     counts: {},
     warnings: [],
@@ -234,6 +256,15 @@ async function inspectSqlite(filePath) {
     if (tableNames.includes('medicines') && result.counts.medicines === 0) {
       result.warnings.push('جدول الأدوية موجود لكنه فارغ (0 صنف).');
     }
+    if (tableNames.includes('system_license')) {
+      try {
+        const backupMid = String(
+          db.exec('SELECT machine_id FROM system_license LIMIT 1')[0]?.values?.[0]?.[0] || ''
+        ).trim();
+        result.machineId = backupMid;
+        result.machineIdMismatch = Boolean(expectedMachineId && backupMid && String(expectedMachineId).trim() !== backupMid);
+      } catch (_) {}
+    }
     if (structure.pageCount === 0) {
       result.warnings.push('الملف لا يحتوي صفحات بيانات — قد يكون قاعدة فارغة.');
     }
@@ -304,7 +335,11 @@ function removeSidecars(dbPath) {
  * Steps: safety copy of the current DB, stream copy to a temp file next to the
  * target, verify size, swap atomically, remove stale SQLite sidecars.
  */
-async function restoreSqlite({ sourcePath, targetPath, backupDir, onProgress }) {
+async function restoreSqlite(arg1, targetPathArg, backupDirArg, optionsArg = {}) {
+  const opts = (arg1 && typeof arg1 === 'object' && !Array.isArray(arg1))
+    ? arg1
+    : { sourcePath: arg1, targetPath: targetPathArg, backupDir: backupDirArg, ...(optionsArg || {}) };
+  const { sourcePath, targetPath, backupDir, onProgress, allowForeignMachine = false } = opts;
   if (!sourcePath || !fs.existsSync(sourcePath)) throw new Error('ملف النسخة الاحتياطية غير موجود.');
   if (!targetPath) throw new Error('مسار قاعدة البيانات الحالية غير معروف.');
 
@@ -314,9 +349,13 @@ async function restoreSqlite({ sourcePath, targetPath, backupDir, onProgress }) 
     throw new Error('الملف المختار هو نفس قاعدة البيانات الحالية — اختر نسخة احتياطية.');
   }
 
-  const info = await inspectSqlite(sourceAbs);
+  const expectedMachineId = fs.existsSync(targetAbs) ? await readDbMachineId(targetAbs) : '';
+  const info = await inspectSqlite(sourceAbs, { expectedMachineId });
   if (info.blocking.length) {
     throw new Error(info.blocking.join(' '));
+  }
+  if (info.machineIdMismatch && !allowForeignMachine) {
+    throw new Error('هذه النسخة الاحتياطية تخص جهازاً/صيدلية أخرى ولا تطابق هوية هذا الجهاز.');
   }
 
   const sourceSize = fs.statSync(sourceAbs).size;

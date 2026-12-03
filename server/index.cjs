@@ -262,8 +262,18 @@ function setCors(res) {
 function startReportServer({ port = DEFAULT_PORT, dataDir, token, host = '0.0.0.0' } = {}) {
   const resolvedDataDir = resolveDataDir(dataDir);
   ensureDir(resolvedDataDir);
-  const activeToken = resolveOrCreateToken(resolvedDataDir, token);
+  let activeToken = resolveOrCreateToken(resolvedDataDir, token);
   const startedAt = Date.now();
+
+  const rotateToken = (nextToken) => {
+    const rotated = String(nextToken || '').trim() || crypto.randomBytes(16).toString('hex');
+    activeToken = rotated;
+    const tokenFile = path.join(resolvedDataDir, 'report-token.txt');
+    try {
+      fs.writeFileSync(tokenFile, `${rotated}\n`, { encoding: 'utf8', mode: 0o600 });
+    } catch (e) {}
+    return rotated;
+  };
   const logRequests = process.env.LOG_REQUESTS !== 'false';
 
   const server = http.createServer(async (req, res) => {
@@ -510,7 +520,10 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token, host = '0.0.0.
         lanUrl,
         localUrl: `http://localhost:${port}`,
         dataDir: resolvedDataDir,
-        token: activeToken,
+        get token() {
+          return activeToken;
+        },
+        rotateToken,
         startedAt,
         close: () => new Promise((r) => {
           // Force-close idle keep-alive sockets so the process can exit fast

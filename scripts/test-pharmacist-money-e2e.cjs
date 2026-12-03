@@ -120,8 +120,8 @@ async function main() {
       };
       setVal(inputs[0], 'د. أحمد صيدلي');
       setVal(inputs[1], 'pharmacist');
-      setVal(inputs[2], '123456');
-      setVal(inputs[3], '123456');
+      setVal(inputs[2], 'Pharm@1234');
+      setVal(inputs[3], 'Pharm@1234');
     })()`);
     await clickByText(cdp, 'button[type="submit"]', 'إنشاء');
     await waitForText(cdp, 'نقطة البيع والكاشير', 15000);

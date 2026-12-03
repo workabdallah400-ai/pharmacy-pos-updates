@@ -100,7 +100,7 @@ export function ForcePasswordChangeScreen({ currentUser, onPasswordChanged }) {
               </button>
             </div>
             <p className="text-[10px] text-slate-400">
-              يجب ألا تقل عن 4 خانات (أرقام فقط، حروف فقط، أو حروف وأرقام بدون رموز خاصة).
+              8 خانات على الأقل (يُسمح بالحروف والأرقام والرموز).
             </p>
           </div>
 

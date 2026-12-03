@@ -133,7 +133,7 @@ export function FirstRunSetupScreen({ onSetupSuccess }) {
                 dir="ltr"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="أدخل كلمة المرور (4 خانات على الأقل)..."
+                placeholder="أدخل كلمة المرور (8 خانات على الأقل)..."
                 className="w-full bg-[#0B1220] border border-[#23324D] focus:border-teal-400 rounded-xl pr-10 pl-10 py-2.5 text-sm text-white font-mono focus:outline-none"
               />
               <button
@@ -145,7 +145,7 @@ export function FirstRunSetupScreen({ onSetupSuccess }) {
               </button>
             </div>
             <p className="text-[10px] text-slate-400">
-              تتكون من 4 خانات على الأقل (أرقام فقط، حروف فقط، أو حروف وأرقام بدون رموز خاصة).
+              8 خانات على الأقل (يُسمح بالحروف والأرقام والرموز).
             </p>
           </div>
 
