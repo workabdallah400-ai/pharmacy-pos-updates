@@ -5710,6 +5710,34 @@ class SQLiteService {
     }
   }
 
+  /**
+   * One-time per-device license epoch reset (v1.5.12):
+   * clears system_license once while preserving all other tables,
+   * and records completion in app_meta so subsequent boots stay intact.
+   */
+  async clearLicenseForEpoch(epochKey = 'license_reset_epoch_v1512') {
+    await this.init();
+    this.createSchema();
+    const safeKey = String(epochKey || 'license_reset_epoch_v1512').trim();
+    const existing = this.db.exec('SELECT value FROM app_meta WHERE key = ? LIMIT 1', [safeKey]);
+    const rows = this._formatRows(existing);
+    if (rows.length && rows[0].value === 'done') {
+      return false;
+    }
+
+    this.db.run('BEGIN TRANSACTION;');
+    try {
+      this.db.run('DELETE FROM system_license;');
+      this.db.run("INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, 'done');", [safeKey]);
+      this.db.run('COMMIT;');
+    } catch (err) {
+      try { this.db.run('ROLLBACK;'); } catch (_) {}
+      throw err;
+    }
+    await this.flushToDisk();
+    return true;
+  }
+
   async getInventoryStats() {
     await this.init();
     try {

@@ -9,6 +9,7 @@ const LICENSE_STORAGE_KEY = 'PHARMACY_LICENSE_DATA';
 const MACHINE_ID_STORAGE_KEY = 'PHARMACY_MACHINE_ID';
 const LAST_TIME_STORAGE_KEY = 'PHARMACY_SYS_CLOCK_TIMESTAMP';
 const REVOCATION_STORAGE_KEY = 'PHARMACY_LICENSE_REVOCATIONS';
+const LICENSE_EPOCH_KEY = 'PHARMACY_LICENSE_EPOCH_V1512';
 
 const TOKEN_PREFIX = 'LIC2.';
 
@@ -145,11 +146,38 @@ export async function isLicenseKeyValidForMachine(key, machineId) {
 }
 
 /**
+ * One-time per-device license epoch reset (v1.5.12).
+ * Wipes previously stored activation codes and legacy Machine IDs once so
+ * upgraded devices start clean on the Activation Screen with their true HWID.
+ */
+async function ensureCleanLicenseEpoch() {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(LICENSE_EPOCH_KEY) !== 'done') {
+      localStorage.removeItem(LICENSE_STORAGE_KEY);
+      localStorage.removeItem(MACHINE_ID_STORAGE_KEY);
+      localStorage.setItem(LICENSE_EPOCH_KEY, 'done');
+    }
+  } catch (e) {}
+
+  try {
+    const clearedDb = await sqliteService.clearLicenseForEpoch('license_reset_epoch_v1512');
+    if (clearedDb && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(LICENSE_STORAGE_KEY);
+        localStorage.removeItem(MACHINE_ID_STORAGE_KEY);
+        localStorage.setItem(LICENSE_EPOCH_KEY, 'done');
+      } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+/**
  * Check current license state from SQLite & LocalStorage.
  * Accepts ONLY signed LIC2 tokens. Legacy symmetric keys (LIC-LIFE-*,
  * LIC-EXP-*, REVOKE-MASTER-*, ...) are rejected by design.
  */
 export async function checkLicenseStatus() {
+  await ensureCleanLicenseEpoch();
   const machineId = getMachineId();
 
   // 1. Anti-Tamper Clock Check (monotonic high-water mark prevents 14-min rollback stepping)
@@ -426,6 +454,7 @@ export async function activateLicenseKey(rawKey) {
   const nowIso = new Date().toISOString();
   try {
     localStorage.setItem(LAST_TIME_STORAGE_KEY, String(Date.now()));
+    localStorage.setItem(LICENSE_EPOCH_KEY, 'done');
   } catch (e) {}
 
   await persistLicenseRecord({

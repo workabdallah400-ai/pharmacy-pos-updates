@@ -92,6 +92,82 @@ await test('Dockerfile runs as non-root USER node and copies only index.cjs/repo
   assert.match(ignore, /^server\/updates\*/m, '.dockerignore must exclude server/updates* directories');
 });
 
+await test('v1.5.12 clearLicenseForEpoch + checkLicenseStatus wipes pre-existing license/machineId once, preserves app_users & medicines, and keeps subsequent activation active', async () => {
+  const { createFreshSqliteService } = await import('./test-helpers/load-sqlite-service.mjs');
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const studioCore = require('../license-studio/core.cjs');
+
+  const HWID = 'EGYP-ABCD-1234-EF56';
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    clear: () => { store.clear(); }
+  };
+  globalThis.window = {
+    pharmacyElectron: {
+      isElectron: true,
+      getHardwareMachineId: () => HWID
+    }
+  };
+
+  const svc = await createFreshSqliteService();
+  const { checkLicenseStatus, activateLicenseKey } = await import('../src/utils/licenseManager.js');
+
+  // Seed pre-existing legacy license + legacy machine ID + user + medicine
+  svc.db.run(
+    `INSERT OR REPLACE INTO system_license (id, machine_id, license_status, license_key, first_install_date, trial_days, activated_at)
+     VALUES (1, 'LEGACY-MID-0000', 'LIFETIME', 'LIC2.OLD.TOKEN', '2025-01-01T00:00:00Z', 0, '2025-01-01T00:00:00Z');`
+  );
+  svc.db.run(
+    `INSERT INTO app_users (username, password_hash, full_name, role, is_owner, permissions)
+     VALUES ('owner1', 'hash123', 'Owner One', 'admin', 1, '{}');`
+  );
+  svc.db.run(
+    `INSERT INTO medicines (trade_name, trade_name_ar, barcode, price_box, price_strip, stock_boxes)
+     VALUES ('Panadol Extra', 'بانادول إكسترا', '622100000001', 50, 25, 10);`
+  );
+  localStorage.setItem('PHARMACY_LICENSE_DATA', JSON.stringify({ license_status: 'LIFETIME', license_key: 'LIC2.OLD.TOKEN' }));
+  localStorage.setItem('PHARMACY_MACHINE_ID', 'LEGACY-MID-0000');
+
+  // 1. First boot on v1.5.12 must wipe license data once and return UNLICENSED with true HWID
+  const firstStatus = await checkLicenseStatus();
+  assert.equal(firstStatus.isLicensed, false);
+  assert.equal(firstStatus.status, 'UNLICENSED');
+  assert.equal(firstStatus.machineId, HWID);
+  assert.equal(localStorage.getItem('PHARMACY_LICENSE_DATA'), null);
+  assert.equal(localStorage.getItem('PHARMACY_MACHINE_ID'), HWID);
+  assert.equal(localStorage.getItem('PHARMACY_LICENSE_EPOCH_V1512'), 'done');
+
+  const licRowsAfterWipe = svc._formatRows(svc.db.exec('SELECT * FROM system_license;'));
+  assert.equal(licRowsAfterWipe.length, 0, 'system_license must be cleared on first v1.5.12 boot');
+
+  // 2. app_users and medicines must be preserved
+  const usersAfterWipe = svc._formatRows(svc.db.exec("SELECT username FROM app_users WHERE username = 'owner1';"));
+  const medsAfterWipe = svc._formatRows(svc.db.exec("SELECT trade_name FROM medicines WHERE barcode = '622100000001';"));
+  assert.equal(usersAfterWipe.length, 1, 'app_users must be preserved');
+  assert.equal(medsAfterWipe.length, 1, 'medicines must be preserved');
+
+  // 3. Re-running clearLicenseForEpoch must be a no-op (returns false)
+  const secondClear = await svc.clearLicenseForEpoch('license_reset_epoch_v1512');
+  assert.equal(secondClear, false);
+
+  // 4. Subsequent activation with a real LIC2 token stays active across future checkLicenseStatus() calls
+  const privJwk = JSON.parse(fs.readFileSync(path.join(ROOT, 'private', 'license-private-key.jwk.json'), 'utf8'));
+  const privateKey = studioCore.parsePrivateKey(privJwk);
+  const issued = studioCore.issueLicense(privateKey, { mid: HWID, type: 'LIFETIME' });
+
+  const actRes = await activateLicenseKey(issued.token);
+  assert.equal(actRes.success, true, `Activation failed: ${actRes.error}`);
+
+  const afterActStatus = await checkLicenseStatus();
+  assert.equal(afterActStatus.isLicensed, true);
+  assert.equal(afterActStatus.status, 'LIFETIME');
+  assert.equal(afterActStatus.machineId, HWID);
+});
+
 if (!process.exitCode) {
   console.log(`\n🎉 All ${passed} license & build security tests passed!`);
 }
