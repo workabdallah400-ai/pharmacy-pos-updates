@@ -96,8 +96,35 @@ function storePath(dataDir, pharmacyId) {
 function timingSafeEqualStr(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
   const bufB = Buffer.from(String(b || ''), 'utf8');
-  if (bufA.length !== bufB.length) return false;
+  if (bufA.length === 0 || bufB.length === 0 || bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function resolveOrCreateToken(dataDir, explicitToken) {
+  const candidate = String(explicitToken ?? process.env.REPORT_TOKEN ?? '').trim();
+  if (candidate) return candidate;
+  const tokenFile = path.join(dataDir, 'report-token.txt');
+  try {
+    if (fs.existsSync(tokenFile)) {
+      const existing = fs.readFileSync(tokenFile, 'utf8').trim();
+      if (existing) return existing;
+    }
+  } catch (e) {}
+  const generated = crypto.randomBytes(16).toString('hex');
+  try {
+    fs.writeFileSync(tokenFile, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch (e) {}
+  return generated;
+}
+
+function extractRequestToken(req, url) {
+  const headerToken = String(req.headers['x-report-token'] || '').trim();
+  if (headerToken) return headerToken;
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (/^Bearer\s+/i.test(authHeader)) {
+    return authHeader.replace(/^Bearer\s+/i, '').trim();
+  }
+  return String(url.searchParams.get('token') || '').trim();
 }
 
 function redactUrlForLog(rawUrl) {
@@ -225,16 +252,17 @@ function parseBody(req, limit = 8 * 1024 * 1024) {
 
 function setCors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'content-type,x-pharmacy-id,x-report-token');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type,x-pharmacy-id,x-report-token,authorization');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
 }
 
-function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host = '0.0.0.0' } = {}) {
+function startReportServer({ port = DEFAULT_PORT, dataDir, token, host = '0.0.0.0' } = {}) {
   const resolvedDataDir = resolveDataDir(dataDir);
   ensureDir(resolvedDataDir);
+  const activeToken = resolveOrCreateToken(resolvedDataDir, token);
   const startedAt = Date.now();
   const logRequests = process.env.LOG_REQUESTS !== 'false';
 
@@ -278,8 +306,8 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
       return;
     }
 
-    const providedToken = String(req.headers['x-report-token'] || url.searchParams.get('token') || '');
-    if (token && !timingSafeEqualStr(providedToken, token)) {
+    const providedToken = extractRequestToken(req, url);
+    if (!timingSafeEqualStr(providedToken, activeToken)) {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
       return;
@@ -475,13 +503,14 @@ function startReportServer({ port = DEFAULT_PORT, dataDir, token = TOKEN, host =
       console.log(`   Network: ${lanUrl}   (افتح هذا الرابط من الموبايل على نفس الواي فاي)`);
       console.log(`   Reports: ${lanUrl}/r/<shiftId>`);
       console.log(`   Data:    ${resolvedDataDir}`);
-      console.log(`   Token:   ${token ? 'مفعّل 🔒' : 'بدون رمز (استخدام محلي فقط)'}\n`);
+      console.log(`   Token:   ${activeToken ? 'مفعّل 🔒' : 'بدون رمز (استخدام محلي فقط)'}\n`);
       resolve({
         server,
         port,
         lanUrl,
         localUrl: `http://localhost:${port}`,
         dataDir: resolvedDataDir,
+        token: activeToken,
         startedAt,
         close: () => new Promise((r) => {
           // Force-close idle keep-alive sockets so the process can exit fast

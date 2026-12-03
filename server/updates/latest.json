@@ -1,9 +1,9 @@
 {
-  "version": "1.5.14",
-  "url": "PharmacyPOS-Setup-v1.5.14.exe",
-  "sha512": "qh8nEKZ8jGTaRJhl1bBb1CeYFysWdeEhOpG9viqVGR3evQFLIblw/UZTxcSsiAkcRLQhffDbjvrO5ZzGhBEAtA==",
-  "size": 84900518,
-  "releaseDate": "2026-12-03T16:31:43.798Z",
+  "version": "1.5.15",
+  "url": "PharmacyPOS-Setup-v1.5.15.exe",
+  "sha512": "d31DqI/zDknMLhN/yVA4kj7zefX/wDJ7G3o5hNJLMLjV5EuPWhW9cDkoKlrKBYgpLBXgBCziOVDX4XNdtxJbfw==",
+  "size": 84901322,
+  "releaseDate": "2026-12-03T17:20:14.276Z",
   "mandatory": true,
-  "notes": "الإصدار 1.5.14"
+  "notes": "الإصدار 1.5.15"
 }

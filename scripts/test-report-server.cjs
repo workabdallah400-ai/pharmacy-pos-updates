@@ -24,9 +24,10 @@ function check(name, ok, extra = '') {
   console.log(`${ok ? '  PASS' : '  FAIL'} ${name}${extra ? ` — ${extra}` : ''}`);
 }
 
-function get(pathname) {
+function get(pathname, token = '') {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port: PORT, path: pathname, timeout: 15000 }, (res) => {
+    const headers = token ? { 'x-report-token': token } : {};
+    const req = http.get({ host: '127.0.0.1', port: PORT, path: pathname, headers, timeout: 15000 }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -35,12 +36,14 @@ function get(pathname) {
   });
 }
 
-function post(pathname, payload) {
+function post(pathname, payload, token = '') {
   return new Promise((resolve) => {
     const data = JSON.stringify(payload);
+    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) };
+    if (token) headers['x-report-token'] = token;
     const req = http.request({
       host: '127.0.0.1', port: PORT, path: pathname, method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+      headers,
       timeout: 15000
     }, (res) => {
       let body = '';
@@ -92,16 +95,27 @@ const INVOICE = {
   const dataDir = path.join(os.tmpdir(), `pharmacy-server-test-${Date.now()}`);
   fs.mkdirSync(dataDir, { recursive: true });
 
-  const instance = await startReportServer({ port: PORT, dataDir, token: '' });
+  const instance = await startReportServer({ port: PORT, dataDir });
+  const tok = instance.token;
   console.log(`\n— server on port ${PORT} —`);
 
   try {
+    check('server generated non-empty report token', typeof tok === 'string' && tok.length >= 16);
+
+    // 0. Unauthenticated / invalid-token requests must be rejected with 401 (except /health).
+    const unauthGet = await get(`/?pharmacyId=${PHARMACY}`);
+    check('GET / without token → 401', unauthGet.status === 401, `status ${unauthGet.status}`);
+    const badTokGet = await get(`/?pharmacyId=${PHARMACY}`, 'wrong-token-123');
+    check('GET / with invalid token → 401', badTokGet.status === 401, `status ${badTokGet.status}`);
+    const unauthPost = await post('/api/pharmacy/snapshot', { pharmacyId: PHARMACY, snapshot: {} });
+    check('POST /api/pharmacy/snapshot without token → 401', unauthPost.status === 401, `status ${unauthPost.status}`);
+
     // 1. Upload a full snapshot (exactly what the desktop app does).
     const snap = await post('/api/pharmacy/snapshot', {
       pharmacyId: PHARMACY,
       pharmacyName: 'صيدلية الاختبار',
       snapshot: { shifts: [SHIFT], invoices: [INVOICE], purchases: [], expenses: [], returns: [] }
-    });
+    }, tok);
     check('POST /api/pharmacy/snapshot', snap.status === 200, `status ${snap.status}`);
     check('snapshot counts', JSON.parse(snap.body || '{}').shifts === 1);
 
@@ -112,18 +126,18 @@ const INVOICE = {
         entityType: 'shift', entityId: 'SH-TEST-01', action: 'CLOSE',
         shiftId: 'SH-TEST-01', createdAt: SHIFT.closed_at, data: SHIFT
       }]
-    });
+    }, tok);
     check('POST /api/pharmacy/sync', sync.status === 200, `status ${sync.status}`);
 
     // 3. Read routes.
     const health = await get('/health');
     check('GET /health', health.status === 200);
 
-    const index = await get(`/?pharmacyId=${PHARMACY}`);
+    const index = await get(`/?pharmacyId=${PHARMACY}`, tok);
     check('GET / (index)', index.status === 200);
     check('index lists the shift', index.body.includes('SH-TEST-01'));
 
-    const report = await get(`/r/SH-TEST-01?pharmacyId=${PHARMACY}`);
+    const report = await get(`/r/SH-TEST-01?pharmacyId=${PHARMACY}`, tok);
     check('GET /r/<shiftId>', report.status === 200);
     check('report is RTL Arabic', report.body.includes('dir="rtl"'));
     check('report shows the cashier', report.body.includes('سارة'));
@@ -131,40 +145,40 @@ const INVOICE = {
     check('report shows the discrepancy', report.body.includes('الفرق'));
     check('report lists the sold item', report.body.includes('أبسترال'));
 
-    const apiShift = await get(`/api/shift/SH-TEST-01?pharmacyId=${PHARMACY}`);
+    const apiShift = await get(`/api/shift/SH-TEST-01?pharmacyId=${PHARMACY}`, tok);
     check('GET /api/shift/<id>', apiShift.status === 200);
     const shiftJson = JSON.parse(apiShift.body || '{}');
     check('api totals', Number(shiftJson.totals && shiftJson.totals.salesTotal) === 1434,
       String(shiftJson.totals && shiftJson.totals.salesTotal));
 
-    const apiDay = await get(`/api/day/2026-11-04?pharmacyId=${PHARMACY}`);
+    const apiDay = await get(`/api/day/2026-11-04?pharmacyId=${PHARMACY}`, tok);
     check('GET /api/day/<date>', apiDay.status === 200);
     const dayJson = JSON.parse(apiDay.body || '{}');
     check('daily totals', Number(dayJson.totals && dayJson.totals.salesTotal) === 1434,
       String(dayJson.totals && dayJson.totals.salesTotal));
 
-    const day = await get(`/d/2026-11-04?pharmacyId=${PHARMACY}`);
+    const day = await get(`/d/2026-11-04?pharmacyId=${PHARMACY}`, tok);
     check('GET /d/<date>', day.status === 200);
     check('daily page is Arabic', day.body.includes('ملخص اليوم'));
     check('a day with data still refreshes itself', day.body.includes('http-equiv="refresh"'));
 
-    const month = await get(`/m/2026-11?pharmacyId=${PHARMACY}`);
+    const month = await get(`/m/2026-11?pharmacyId=${PHARMACY}`, tok);
     check('GET /m/<month>', month.status === 200);
     check('monthly page is Arabic', month.body.includes('إجمالي الشهر'));
     check('monthly page refreshes itself', month.body.includes('http-equiv="refresh"'));
 
-    const missing = await get('/r/DOES-NOT-EXIST?pharmacyId=PHARMACY');
+    const missing = await get('/r/DOES-NOT-EXIST?pharmacyId=PHARMACY', tok);
     check('unknown shift still renders', missing.status === 200);
     check('unknown shift shows the pending notice', missing.body.includes('لم تصل بيانات هذه الوردية'));
     check('unknown shift refreshes itself', missing.body.includes('http-equiv="refresh"'));
     check('page shows the last sync time', missing.body.includes('آخر مزامنة'));
 
-    const emptyDay = await get('/d/1999-01-01?pharmacyId=PHARMACY');
+    const emptyDay = await get('/d/1999-01-01?pharmacyId=PHARMACY', tok);
     check('a day without data still renders', emptyDay.status === 200);
     check('empty day shows the pending notice', emptyDay.body.includes('بيانات هذا اليوم لم تُرفع بعد'));
     check('empty day refreshes itself', emptyDay.body.includes('http-equiv="refresh"'));
 
-    const notFound = await get('/nope');
+    const notFound = await get('/nope', tok);
     check('unknown route → 404 page', notFound.status === 404);
 
     // An invoice issued without an open shift (return / disposal / one-off
@@ -188,16 +202,16 @@ const INVOICE = {
         }],
         purchases: [], expenses: [], returns: []
       }
-    });
+    }, tok);
     check('snapshot without a shift', loose.status === 200, `status ${loose.status}`);
-    const looseDay = await get('/d/2026-11-04?pharmacyId=PH-LOOSE-01');
-    const looseJson = JSON.parse((await get('/api/day/2026-11-04?pharmacyId=PH-LOOSE-01')).body || '{}');
+    const looseDay = await get('/d/2026-11-04?pharmacyId=PH-LOOSE-01', tok);
+    const looseJson = JSON.parse((await get('/api/day/2026-11-04?pharmacyId=PH-LOOSE-01', tok)).body || '{}');
     check('a shift-less invoice counts in the day', Number(looseJson.totals?.salesTotal) === 250,
       String(looseJson.totals?.salesTotal));
     check('the shift-less invoice is listed', looseDay.body.includes('أبسترال'));
 
     // A malformed path must answer 400 and must not kill the process.
-    const malformed = await get('/%');
+    const malformed = await get('/%', tok);
     check('malformed URL → 400', malformed.status === 400, `status ${malformed.status}`);
     const stillAlive = await get('/health');
     check('server survives a malformed URL', stillAlive.status === 200, `status ${stillAlive.status}`);
@@ -213,9 +227,9 @@ const INVOICE = {
         returns: [],
         outOfStock: [{ trade_name_ar: 'صنف ناقص للاختبار', barcode: '0001', price_box: 12 }]
       }
-    });
+    }, tok);
     check('snapshot with outOfStock', withStock.status === 200, `status ${withStock.status}`);
-    const stockDay = await get('/d/1999-01-01?pharmacyId=PH-STOCK-01');
+    const stockDay = await get('/d/1999-01-01?pharmacyId=PH-STOCK-01', tok);
     check('outOfStock reaches the daily report', stockDay.body.includes('صنف ناقص للاختبار'));
   } finally {
     try { instance.server.close(); } catch (e) {}

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const backupRestore = require('./backupRestore.cjs');
 const estockBackup = require('./estockBackup.cjs');
 const dbStorage = require('./dbStorage.cjs');
@@ -10,6 +11,24 @@ let restoreInProgress = false;
 let reportServer = null;
 let reportServerPromise = null;
 let reportServerModule = null;
+
+function getOrCreateReportToken() {
+  const envToken = String(process.env.REPORT_TOKEN || '').trim();
+  if (envToken) return envToken;
+  const tokenFile = path.join(app.getPath('userData'), 'report-token.txt');
+  try {
+    if (fs.existsSync(tokenFile)) {
+      const existing = fs.readFileSync(tokenFile, 'utf8').trim();
+      if (existing) return existing;
+    }
+  } catch (e) {}
+  const generated = crypto.randomBytes(16).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch (e) {}
+  return generated;
+}
 
 // --- Embedded report / sync server (LAN + optional cloud) --------------
 // Runs inside Electron so the shift QR code can open a styled Arabic report
@@ -23,11 +42,12 @@ async function startEmbeddedReportServer() {
       reportServerModule = require(path.join(__dirname, '../server/index.cjs'));
       const { startReportServer } = reportServerModule;
       const dataDir = path.join(app.getPath('userData'), 'report-data');
+      const token = getOrCreateReportToken();
       const basePort = Number(process.env.PHARMACY_REPORT_PORT || 4100);
       let lastError = null;
       for (let offset = 0; offset < 10; offset += 1) {
         try {
-          reportServer = await startReportServer({ port: basePort + offset, dataDir });
+          reportServer = await startReportServer({ port: basePort + offset, dataDir, token });
           return reportServer;
         } catch (err) {
           lastError = err;
@@ -50,7 +70,7 @@ async function startEmbeddedReportServer() {
 
 function reportServerInfo() {
   if (!reportServer) {
-    return { running: false, port: null, lanUrl: '', localUrl: '' };
+    return { running: false, port: null, lanUrl: '', localUrl: '', token: '' };
   }
   // Recompute the LAN address on every call so the QR stays valid even if the
   // router handed the machine a new IP while the app was running.
@@ -65,7 +85,8 @@ function reportServerInfo() {
     running: true,
     port: reportServer.port,
     lanUrl,
-    localUrl: reportServer.localUrl
+    localUrl: reportServer.localUrl,
+    token: reportServer.token || ''
   };
 }
 

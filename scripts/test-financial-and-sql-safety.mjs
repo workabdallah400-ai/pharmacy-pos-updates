@@ -256,6 +256,127 @@ await test('savePurchase links newly created medicines to purchase_items and cre
   assert.equal(sup.balance, 340, 'Supplier credit balance must increase from 100 to 340');
 });
 
+await test('saveInvoice recomputes total_retail, total_cost, total_profit even if tampered totals are passed', async () => {
+  const svc = await createFreshSqliteService();
+  insertShift(svc, 'SH-INV-RECOMP', { openingCash: 100 });
+  insertMed(svc, 10, { priceBox: 100, stockBoxes: 10 });
+
+  await svc.saveInvoice({
+    id: 'INV-TAMPER-1',
+    shift_id: 'SH-INV-RECOMP',
+    payment_method: 'كاش',
+    subtotal: 1,
+    discount: 10,
+    total_retail: 1,
+    total_cost: 0,
+    total_profit: 9999,
+    items: [
+      {
+        medicine_id: 10,
+        trade_name: 'Augmentin',
+        trade_name_ar: 'أوجمنتين',
+        quantity: 2,
+        is_strip: false,
+        unit_price: 100,
+        cost_price: 70
+      }
+    ]
+  });
+
+  const inv = svc._formatRows(svc.db.exec("SELECT discount, total_retail, total_cost, total_profit FROM invoices WHERE id = 'INV-TAMPER-1'"))[0];
+  assert.equal(inv.discount, 10);
+  assert.equal(inv.total_retail, 190, 'total_retail must be recomputed as 200 - 10 = 190');
+  assert.equal(inv.total_cost, 150, 'total_cost must be recomputed from DB medicine/batch cost (2 * 75 = 150)');
+  assert.equal(inv.total_profit, 40, 'total_profit must be recomputed as 190 - 150 = 40');
+});
+
+await test('savePurchase recomputes net_total from line items even if tampered net_total is passed', async () => {
+  const svc = await createFreshSqliteService();
+  insertShift(svc, 'SH-PUR-RECOMP', { openingCash: 500 });
+  svc.db.run(`INSERT INTO suppliers (id, name, phone, balance) VALUES (6, 'ابن سينا', '01000000001', 0)`);
+
+  await svc.savePurchase({
+    id: 'PUR-TAMPER-1',
+    supplier_id: 6,
+    supplier_name: 'ابن سينا',
+    supplier_invoice_no: 'SUP-77',
+    payment_method: 'آجل',
+    total_retail: 9999,
+    total_discount: 9999,
+    net_total: 1,
+    items: [
+      {
+        medicine_id: null,
+        trade_name: 'TamperMed',
+        trade_name_ar: 'دواء',
+        barcode: '6229990000099',
+        quantity: 3,
+        bonus: 0,
+        price_box: 100,
+        discount_pct: 20,
+        net_box_price: 80,
+        total_net: 1,
+        batch_no: 'BN-T1',
+        expiry: '2028-08-31'
+      }
+    ]
+  });
+
+  const pur = svc._formatRows(svc.db.exec("SELECT net_total FROM purchases WHERE id = 'PUR-TAMPER-1'"))[0];
+  assert.equal(pur.net_total, 240, 'net_total must be recomputed as 3 * 80 = 240');
+  const sup = svc._formatRows(svc.db.exec('SELECT balance FROM suppliers WHERE id = 6'))[0];
+  assert.equal(sup.balance, 240, 'supplier balance must reflect recomputed net_total (240)');
+});
+
+await test('refundInvoice rejects tampered refund_amount', async () => {
+  const svc = await createFreshSqliteService();
+  insertShift(svc, 'SH-REF-TAMPER', { openingCash: 100 });
+  insertMed(svc, 11, { priceBox: 50, stockBoxes: 10 });
+
+  await svc.saveInvoice({
+    id: 'INV-REF-1',
+    shift_id: 'SH-REF-TAMPER',
+    payment_method: 'كاش',
+    discount: 0,
+    items: [
+      {
+        medicine_id: 11,
+        trade_name: 'Panadol',
+        trade_name_ar: 'بانادول',
+        quantity: 2,
+        is_strip: false,
+        unit_price: 50,
+        cost_price: 35
+      }
+    ]
+  });
+
+  await assert.rejects(
+    () => svc.refundInvoice({
+      invoice_id: 'INV-REF-1',
+      shift_id: 'SH-REF-TAMPER',
+      refund_amount: 999,
+      reason: 'tamper test',
+      items: [{ medicine_id: 11, quantity: 1, is_strip: false, unit_price: 50 }]
+    }),
+    /مبلغ المرتجع|refund/i
+  );
+});
+
+await test('closeShift rejects null/empty/negative actual_cash and openShift rejects opening a second shift while one is OPEN', async () => {
+  const svc = await createFreshSqliteService();
+  insertShift(svc, 'SH-GUARD-1', { openingCash: 200, cashSales: 0, totalSales: 0, status: 'OPEN' });
+
+  await assert.rejects(() => svc.closeShift({ id: 'SH-GUARD-1', actual_cash: null }), /النقدية|الفعلية|actual/i);
+  await assert.rejects(() => svc.closeShift({ id: 'SH-GUARD-1', actual_cash: '' }), /النقدية|الفعلية|actual/i);
+  await assert.rejects(() => svc.closeShift({ id: 'SH-GUARD-1', actual_cash: -10 }), /النقدية|الفعلية|actual/i);
+
+  await assert.rejects(
+    () => svc.openShift({ cashier_name: 'Second Cashier', opening_cash: 100 }),
+    /مفتوحة|OPEN/i
+  );
+});
+
 if (!process.exitCode) {
   console.log(`\n🎉 All ${passed} financial & SQL safety tests passed!`);
 }

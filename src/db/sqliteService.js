@@ -2096,43 +2096,36 @@ class SQLiteService {
     const customerName = invoiceData.customer_name || 'عميل نقدي (كاشير)';
     const customerPhone = invoiceData.customer_phone || '-';
     const paymentMethod = invoiceData.payment_method || 'كاش';
-    const totalRetail = Number(invoiceData.total_retail);
-    if (!Number.isFinite(totalRetail) || totalRetail < 0) {
-      throw new Error('إجمالي الفاتورة يجب أن يكون رقماً صحيحاً غير سالب.');
-    }
 
-    const { discount: safeDiscount } = validateInvoiceDiscount(invoiceData.discount, invoiceData.subtotal);
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-    // Discount is a privileged operation: enforce it in the service layer so a
-    // cashier cannot bypass the disabled input by calling saveInvoice directly.
-    if (safeDiscount > 0) {
-      const actor = this._requireAuth();
-      const canDiscount =
-        actor.role === 'admin' ||
-        actor.permissions?.canDiscount === true ||
-        actor.permissions?.canGiveDiscount === true;
-      if (!canDiscount) {
-        throw new Error('عذراً، لا تملك صلاحية منح خصم على الفاتورة (canDiscount).');
-      }
-    }
-
-    // Validate every line against stock batches *before* touching the DB:
-    //  - never sell an expired medicine silently (I2),
-    //  - never let a non-privileged user change the unit price directly: that
-    //    would bypass the discount permission checked above,
-    //  - compute the real cost from the batches FEFO will actually consume, so
-    //    supplier bonus/discount and multi-batch purchases are reflected (M4/B6).
+    // Validate every line item and recompute line totals, cost, and subtotal server/service-side
+    // (never trust UI-supplied total_retail, total_cost, total_profit, or line total_price).
     const fefoStates = new Map();
     const saleLineMeta = items.map((item) => {
       const medicineId = Number(item.medicine_id);
-      const qty = Number(item.quantity) || 0;
-      const unitPrice = Number(item.unit_price) || 0;
-      const lineTotal = Number(item.total_price) || (unitPrice * qty);
+      const qty = Number(item.quantity);
+      const rawUnitPrice = item.unit_price !== undefined && item.unit_price !== null
+        ? item.unit_price
+        : item.unitPrice;
+      const unitPrice = Number(rawUnitPrice);
+      const itemName = item.trade_name_ar || item.trade_name || '';
+
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error(`كمية الصنف [${itemName}] يجب أن تكون أكبر من صفر.`);
+      }
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new Error(`سعر الصنف [${itemName}] يجب أن يكون رقماً غير سالب.`);
+      }
+
+      const lineTotal = round2(unitPrice * qty);
       const unitType = item.unitType || (item.is_strip ? 'strip' : 'box');
       if (!medicineId) {
+        const fallbackUnitCost = Math.max(0, Number(item.unit_cost) || 0);
         return {
-          unitCost: Number(item.unit_cost) || 0,
-          lineCost: (Number(item.unit_cost) || 0) * qty,
+          unitPrice,
+          unitCost: fallbackUnitCost,
+          lineCost: round2(fallbackUnitCost * qty),
           lineTotal
         };
       }
@@ -2142,7 +2135,13 @@ class SQLiteService {
       );
       const med = medRows[0];
       if (!med) {
-        return { unitCost: Number(item.unit_cost) || 0, lineCost: (Number(item.unit_cost) || 0) * qty, lineTotal };
+        const fallbackUnitCost = Math.max(0, Number(item.unit_cost) || 0);
+        return {
+          unitPrice,
+          unitCost: fallbackUnitCost,
+          lineCost: round2(fallbackUnitCost * qty),
+          lineTotal
+        };
       }
 
       const rawExpiry = String(med.expiry || '').trim();
@@ -2179,20 +2178,75 @@ class SQLiteService {
       const { cost: lineCost } = this._consumeFEFOState(state, neededUnits, priceBox);
       const unitCost = qty > 0 ? Math.round((lineCost / qty) * 100) / 100 : 0;
       return {
+        unitPrice,
         unitCost,
-        lineCost: Math.round(lineCost * 100) / 100,
+        lineCost: round2(lineCost),
         lineTotal
       };
     });
 
-    const computedTotalCost = Math.round(saleLineMeta.reduce((sum, m) => sum + (Number(m.lineCost) || 0), 0) * 100) / 100;
+    const computedSubtotal = round2(saleLineMeta.reduce((sum, m) => sum + m.lineTotal, 0));
+    const { discount: safeDiscount } = validateInvoiceDiscount(invoiceData.discount, computedSubtotal);
+
+    // Discount is a privileged operation: enforce it in the service layer so a
+    // cashier cannot bypass the disabled input by calling saveInvoice directly.
+    if (safeDiscount > 0) {
+      const actor = this._requireAuth();
+      const canDiscount =
+        actor.role === 'admin' ||
+        actor.permissions?.canDiscount === true ||
+        actor.permissions?.canGiveDiscount === true;
+      if (!canDiscount) {
+        throw new Error('عذراً، لا تملك صلاحية منح خصم على الفاتورة (canDiscount).');
+      }
+    }
+
+    const computedTotalRetail = round2(computedSubtotal - safeDiscount);
+    const totalRetail = computedTotalRetail;
+    const computedTotalCost = round2(saleLineMeta.reduce((sum, m) => sum + (Number(m.lineCost) || 0), 0));
     // Invoice-level discount reduces revenue, so it reduces profit as well.
-    const computedTotalProfit = Math.round((totalRetail - computedTotalCost) * 100) / 100;
+    const computedTotalProfit = round2(computedTotalRetail - computedTotalCost);
+
+    // Allocate invoice discount proportionally across item profits so sum(invoice_items.profit) === total_profit.
+    let allocatedDiscountSum = 0;
+    const itemDiscounts = saleLineMeta.map((m, idx) => {
+      if (safeDiscount <= 0 || computedSubtotal <= 0) return 0;
+      if (idx === saleLineMeta.length - 1) {
+        return round2(safeDiscount - allocatedDiscountSum);
+      }
+      const share = round2(safeDiscount * (m.lineTotal / computedSubtotal));
+      allocatedDiscountSum = round2(allocatedDiscountSum + share);
+      return share;
+    });
+    const itemProfits = saleLineMeta.map((m, idx) => round2(m.lineTotal - itemDiscounts[idx] - m.lineCost));
+    if (itemProfits.length > 0) {
+      const profitSum = round2(itemProfits.reduce((s, p) => s + p, 0));
+      const profitDiff = round2(computedTotalProfit - profitSum);
+      if (profitDiff !== 0) {
+        itemProfits[itemProfits.length - 1] = round2(itemProfits[itemProfits.length - 1] + profitDiff);
+      }
+    }
 
     const totalCost = computedTotalCost;
     const totalProfit = computedTotalProfit;
     const discount = safeDiscount;
     const cashierName = invoiceData.cashier_name || 'الكاشير';
+
+    for (const [label, val] of [
+      ['paid_cash', invoiceData.paid_cash],
+      ['paid_credit', invoiceData.paid_credit],
+      ['paid_deferred', invoiceData.paid_deferred],
+      ['paid_card', invoiceData.paid_card],
+      ['paid_visa', invoiceData.paid_visa],
+      ['paid_instapay', invoiceData.paid_instapay]
+    ]) {
+      if (val !== undefined && val !== null) {
+        const num = Number(val);
+        if (!Number.isFinite(num) || num < 0) {
+          throw new Error(`قيمة الدفع (${label}) يجب أن تكون رقماً غير سالب.`);
+        }
+      }
+    }
 
     let paidCash = 0;
     let paidCredit = 0;
@@ -2205,9 +2259,11 @@ class SQLiteService {
     } else if (paymentMethod === 'آجل') {
       paidCredit = Math.max(0, totalRetail);
     } else if (paymentMethod === 'مختلط') {
-      paidCash = Number(invoiceData.paid_cash);
-      paidCredit = Number(invoiceData.paid_credit);
-      paidCard = Number(invoiceData.paid_card) || 0;
+      paidCash = Number(invoiceData.paid_cash ?? 0);
+      paidCredit = Number(invoiceData.paid_credit ?? invoiceData.paid_deferred ?? 0);
+      paidCard = invoiceData.paid_card !== undefined && invoiceData.paid_card !== null
+        ? Number(invoiceData.paid_card)
+        : (Number(invoiceData.paid_visa ?? 0) + Number(invoiceData.paid_instapay ?? 0));
 
       if (!Number.isFinite(paidCash) || !Number.isFinite(paidCredit) || !Number.isFinite(paidCard) ||
           paidCash < 0 || paidCredit < 0 || paidCard < 0) {
@@ -2217,7 +2273,7 @@ class SQLiteService {
         throw new Error('في الدفع المختلط، يجب أن يكون المبلغ المدفوع كاش أكبر من صفر وأقل من إجمالي الفاتورة.');
       }
       const sumSplit = paidCash + paidCredit + paidCard;
-      if (Math.abs(sumSplit - totalRetail) > 0.01) {
+      if (Math.abs(sumSplit - totalRetail) > 0.02) {
         throw new Error(`مجموع مبالغ الدفع المختلط (${sumSplit.toFixed(2)}) لا يطابق إجمالي الفاتورة (${totalRetail.toFixed(2)}).`);
       }
     }
@@ -2258,9 +2314,9 @@ class SQLiteService {
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         const qty = Number(item.quantity) || 0;
-        const unitPrice = Number(item.unit_price) || 0;
-        const unitType = item.unitType || (item.is_strip ? 'strip' : 'box');
         const meta = saleLineMeta[i] || {};
+        const unitPrice = Number(meta.unitPrice) || 0;
+        const unitType = item.unitType || (item.is_strip ? 'strip' : 'box');
         
         // Find earliest expiring batch for this medicine
         let itemBatchNo = item.batch_no || null;
@@ -2273,9 +2329,9 @@ class SQLiteService {
           }
         }
 
-        const lineTotal = Number(item.total_price) || (unitPrice * qty);
+        const lineTotal = Number(meta.lineTotal) || round2(unitPrice * qty);
         const lineUnitCost = Number(meta.unitCost) || 0;
-        const lineProfit = Math.round((lineTotal - (Number(meta.lineCost) || 0)) * 100) / 100;
+        const lineProfit = itemProfits[i] !== undefined ? itemProfits[i] : round2(lineTotal - (Number(meta.lineCost) || 0));
 
         itemStmt.run([
           invoiceId, item.medicine_id || null, item.trade_name || '', item.trade_name_ar || '',
@@ -2452,7 +2508,20 @@ class SQLiteService {
       console.log(`✅ Invoice ${invoiceId} saved: ${items.length} items, total ${totalRetail}, shift ${shiftId}.`);
 
       // Return the final persisted invoice (id may differ from the requested one)
-      return { ...invoiceData, id: invoiceId, invoiceNumber: invoiceId, shift_id: shiftId };
+      return {
+        ...invoiceData,
+        id: invoiceId,
+        invoiceNumber: invoiceId,
+        shift_id: shiftId,
+        subtotal: computedSubtotal,
+        discount,
+        total_retail: totalRetail,
+        total_cost: totalCost,
+        total_profit: totalProfit,
+        paid_cash: paidCash,
+        paid_credit: paidCredit,
+        paid_card: paidCard
+      };
     } catch (err) {
       try { this.db.run('ROLLBACK;'); } catch (e) {}
       console.error('Invoice save transaction failed:', err);
@@ -3175,6 +3244,7 @@ class SQLiteService {
     }
 
     const origTotal = Number(origInvoice.total_retail) || 0;
+    const origDiscount = Math.max(0, Number(origInvoice.discount) || 0);
     const paymentMethod = origInvoice.payment_method || 'كاش';
 
     // Verify previously refunded amount
@@ -3187,12 +3257,13 @@ class SQLiteService {
       throw new Error(`تم استرجاع كامل قيمة الفاتورة #${invoiceId} مسبقاً.`);
     }
 
-    const refundAmount = parseFloat(refundData.refund_amount) || 0;
-    if (refundAmount <= 0) {
+    const hasSuppliedRefundAmount =
+      refundData.refund_amount !== undefined &&
+      refundData.refund_amount !== null &&
+      String(refundData.refund_amount).trim() !== '';
+    const suppliedRefundAmount = hasSuppliedRefundAmount ? Number(refundData.refund_amount) : null;
+    if (hasSuppliedRefundAmount && (!Number.isFinite(suppliedRefundAmount) || suppliedRefundAmount <= 0)) {
       throw new Error('مبلغ المرتجع يجب أن يكون أكبر من صفر.');
-    }
-    if (refundAmount > (remainingEligibleAmount + 0.01)) {
-      throw new Error(`مبلغ المرتجع المطلوب (${refundAmount.toFixed(2)}) يتجاوز المتبقي القابل للاسترجاع للفاتورة (${remainingEligibleAmount.toFixed(2)} ج.م)`);
     }
 
     const reason = String(refundData.reason || 'طلب العميل').trim();
@@ -3217,7 +3288,9 @@ class SQLiteService {
     // Determine items to refund
     const hasExplicitItems = Array.isArray(refundData.items) && refundData.items.length > 0;
     const incomingItems = hasExplicitItems ? refundData.items : origInvoiceItems;
-    const isFullRemainingRequested = Math.abs(refundAmount - remainingEligibleAmount) <= 0.01;
+    const isFullRemainingRequested = hasSuppliedRefundAmount
+      ? Math.abs(suppliedRefundAmount - remainingEligibleAmount) <= 0.01
+      : !hasExplicitItems;
 
     const validatedItemsToRefund = [];
     for (const inc of incomingItems) {
@@ -3255,10 +3328,42 @@ class SQLiteService {
           is_strip: uType === 'strip' ? 1 : 0,
           unit_type: uType,
           quantity: qtyToReturn,
+          unit_price: Number(origLine.unit_price) || 0,
           trade_name: origLine.trade_name || '',
           trade_name_ar: origLine.trade_name_ar || ''
         });
       }
+    }
+
+    if (validatedItemsToRefund.length === 0) {
+      throw new Error('يرجى تحديد كمية صنف واحد على الأقل لإرجاعه.');
+    }
+
+    // Recompute refund amount from authoritative invoice_items unit prices and invoice discount ratio
+    const rawRefundSubtotal = validatedItemsToRefund.reduce(
+      (sum, v) => sum + (v.quantity * v.unit_price),
+      0
+    );
+    const origSubtotalFromItems = origInvoiceItems.reduce(
+      (sum, oi) => sum + ((Number(oi.quantity) || 0) * (Number(oi.unit_price) || 0)),
+      0
+    );
+    const origSubtotal = origSubtotalFromItems > 0 ? origSubtotalFromItems : (origTotal + origDiscount);
+    const discountRatio = origSubtotal > 0 && origDiscount > 0
+      ? Math.min(1, Math.max(0, origDiscount / origSubtotal))
+      : 0;
+    const computedRefundAmount = Math.round((rawRefundSubtotal * (1 - discountRatio)) * 100) / 100;
+
+    if (hasSuppliedRefundAmount && Math.abs(suppliedRefundAmount - computedRefundAmount) > 0.05) {
+      throw new Error(`مبلغ المرتجع (${suppliedRefundAmount.toFixed(2)}) لا يطابق قيمة الأصناف المرتجعة المحسوبة (${computedRefundAmount.toFixed(2)} ج.م).`);
+    }
+
+    const refundAmount = computedRefundAmount;
+    if (refundAmount <= 0) {
+      throw new Error('مبلغ المرتجع يجب أن يكون أكبر من صفر.');
+    }
+    if (refundAmount > (remainingEligibleAmount + 0.01)) {
+      throw new Error(`مبلغ المرتجع المطلوب (${refundAmount.toFixed(2)}) يتجاوز المتبقي القابل للاسترجاع للفاتورة (${remainingEligibleAmount.toFixed(2)} ج.م)`);
     }
 
     // Unique refund ID using timestamp + random crypto/hex
@@ -3658,8 +3763,13 @@ class SQLiteService {
       throw new Error('اسم مسؤول الوردية إجباري.');
     }
 
-    // Close any previously opened shift
-    this.db.run("UPDATE shifts SET status = 'CLOSED' WHERE status = 'OPEN'");
+    // Never silently close an open shift without counting actual cash.
+    const openRows = this._formatRows(
+      this.db.exec("SELECT id FROM shifts WHERE status = 'OPEN' LIMIT 1")
+    );
+    if (openRows.length > 0) {
+      throw new Error('يوجد وردية مفتوحة حالياً! يجب إغلاقها بإدخال النقدية الفعلية أولاً.');
+    }
 
     const stmt = this.db.prepare(`
       INSERT OR REPLACE INTO shifts (
@@ -3685,6 +3795,16 @@ class SQLiteService {
     const actualCashCounted = typeof shiftIdOrData === 'object' && shiftIdOrData !== null
       ? (shiftIdOrData.actual_cash !== undefined ? shiftIdOrData.actual_cash : actualCashParam)
       : actualCashParam;
+
+    if (
+      actualCashCounted === null ||
+      actualCashCounted === undefined ||
+      String(actualCashCounted).trim() === '' ||
+      !Number.isFinite(Number(actualCashCounted)) ||
+      Number(actualCashCounted) < 0
+    ) {
+      throw new Error('يجب إدخال النقدية الفعلية بالجرد (صفر أو مبلغ موجب) لإغلاق الوردية.');
+    }
 
     // Fetch the authoritative shift row from SQLite — never trust caller-supplied sales totals
     let dbShift = null;
@@ -4608,9 +4728,6 @@ class SQLiteService {
         supplier_invoice_no,
         date_time = new Date().toISOString(),
         payment_method = 'آجل',
-        total_retail,
-        total_discount,
-        net_total,
         items = []
       } = purchaseData;
 
@@ -4633,30 +4750,62 @@ class SQLiteService {
       if (!Array.isArray(items) || items.length === 0) {
         throw new Error('يجب إضافة صنف واحد على الأقل إلى الفاتورة.');
       }
+
+      const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+      const computedLines = [];
+      let computedNetTotal = 0;
+      let computedTotalRetail = 0;
+
       for (const item of items) {
+        const itemLabel = item.trade_name_ar || item.trade_name || '';
         const qty = Number(item.quantity);
         if (!Number.isFinite(qty) || qty <= 0) {
-          throw new Error(`كمية الصنف [${item.trade_name_ar || item.trade_name || ''}] يجب إدخالها يدوياً وتكون أكبر من صفر.`);
+          throw new Error(`كمية الصنف [${itemLabel}] يجب إدخالها يدوياً وتكون أكبر من صفر.`);
         }
         const bonus = Number(item.bonus ?? 0);
         if (!Number.isFinite(bonus) || bonus < 0) {
-          throw new Error(`بونص الصنف [${item.trade_name_ar || item.trade_name || ''}] لا يمكن أن يكون سالباً أو غير رقمي.`);
+          throw new Error(`بونص الصنف [${itemLabel}] لا يمكن أن يكون سالباً أو غير رقمي.`);
         }
         const discount = Number(item.discount_pct ?? 0);
         if (!Number.isFinite(discount) || discount < 0 || discount > 100) {
-          throw new Error(`خصم الصنف [${item.trade_name_ar || item.trade_name || ''}] يجب أن يكون بين 0 و 100.`);
+          throw new Error(`خصم الصنف [${itemLabel}] يجب أن يكون بين 0 و 100.`);
         }
+
+        const rawUnitCost = item.unit_cost !== undefined && item.unit_cost !== null
+          ? item.unit_cost
+          : (item.net_box_price !== undefined && item.net_box_price !== null
+            ? item.net_box_price
+            : (Number(item.price_box ?? 0) * (1 - discount / 100)));
+        const unitCost = Number(rawUnitCost);
+        if (!Number.isFinite(unitCost) || unitCost < 0) {
+          throw new Error(`تكلفة الوحدة للصنف [${itemLabel}] يجب أن تكون رقماً غير سالب.`);
+        }
+
+        const priceBox = item.price_box !== undefined && item.price_box !== null
+          ? Number(item.price_box)
+          : unitCost;
+        if (!Number.isFinite(priceBox) || priceBox < 0) {
+          throw new Error(`سعر الصنف [${itemLabel}] يجب أن يكون رقماً غير سالب.`);
+        }
+
         if (!String(item.expiry || '').trim()) {
-          throw new Error(`تاريخ صلاحية الصنف [${item.trade_name_ar || item.trade_name || ''}] إجباري.`);
+          throw new Error(`تاريخ صلاحية الصنف [${itemLabel}] إجباري.`);
         }
         const parsedExpiry = parseExpiryDate(item.expiry);
         if (!parsedExpiry) {
-          throw new Error(`صيغة تاريخ صلاحية الصنف [${item.trade_name_ar || item.trade_name || ''}] غير صحيحة. استخدم شهر/سنة أو يوم/شهر/سنة.`);
+          throw new Error(`صيغة تاريخ صلاحية الصنف [${itemLabel}] غير صحيحة. استخدم شهر/سنة أو يوم/شهر/سنة.`);
         }
         if (parsedExpiry.effectiveDate < todayISODate()) {
-          throw new Error(`تاريخ صلاحية الصنف [${item.trade_name_ar || item.trade_name || ''}] منتهٍ بالفعل (${String(item.expiry).trim()}). لا يمكن تسجيل بضاعة منتهية الصلاحية.`);
+          throw new Error(`تاريخ صلاحية الصنف [${itemLabel}] منتهٍ بالفعل (${String(item.expiry).trim()}). لا يمكن تسجيل بضاعة منتهية الصلاحية.`);
         }
+
+        const lineNet = round2(qty * unitCost);
+        computedNetTotal = round2(computedNetTotal + lineNet);
+        computedTotalRetail = round2(computedTotalRetail + priceBox * (qty + bonus));
+        computedLines.push({ unitCost, priceBox, lineNet, discount });
       }
+
+      const computedTotalDiscount = Math.max(0, round2(computedTotalRetail - computedNetTotal));
 
       let activeShiftId = shift_id;
       if (!activeShiftId) {
@@ -4672,7 +4821,7 @@ class SQLiteService {
         if (sup) currentSupplierId = sup.id;
       }
 
-      // 1. Insert Purchase Header
+      // 1. Insert Purchase Header (using recomputed totals, never trusting UI-supplied totals)
       const pStmt = this.db.prepare(`
         INSERT INTO purchases (
           id, shift_id, supplier_id, supplier_name, supplier_invoice_no,
@@ -4682,8 +4831,8 @@ class SQLiteService {
       `);
       pStmt.run([
         id, activeShiftId || '', currentSupplierId, supplier_name, supplier_invoice_no,
-        date_time, payment_method, total_retail, total_discount,
-        net_total, items.length, 'RECEIVED'
+        date_time, payment_method, computedTotalRetail, computedTotalDiscount,
+        computedNetTotal, items.length, 'RECEIVED'
       ]);
       pStmt.free();
 
@@ -4697,16 +4846,18 @@ class SQLiteService {
       `);
 
       let newMedSeq = 0;
-      for (const item of items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const lineMeta = computedLines[i];
         // Freeze the real cost per box after discount + bonus at insert time.
         const paidBoxes = Math.max(0, Number(item.quantity) || 0);
         const bonusBoxes = Math.max(0, Number(item.bonus) || 0);
         const totalBoxes = paidBoxes + bonusBoxes;
-        const lineNet = Number(item.total_net) || 0;
-        const priceBox = Number(item.price_box) || 0;
-        const netBox = Number(item.net_box_price) || priceBox || 0;
+        const lineNet = lineMeta.lineNet;
+        const priceBox = lineMeta.priceBox;
+        const netBox = lineMeta.unitCost;
         const unitNetCost = totalBoxes > 0
-          ? Math.round(((lineNet > 0 ? lineNet / totalBoxes : (netBox * paidBoxes) / totalBoxes)) * 10000) / 10000
+          ? Math.round((lineNet / totalBoxes) * 10000) / 10000
           : 0;
 
         const addedBoxes = paidBoxes + bonusBoxes;
@@ -4755,7 +4906,7 @@ class SQLiteService {
 
       // 3. Update supplier balance if credit (parameterized SQL)
       const safeSupplierId = Number(currentSupplierId);
-      const safeNetTotal = Number(net_total) || 0;
+      const safeNetTotal = computedNetTotal;
       if (payment_method === 'آجل' && Number.isFinite(safeSupplierId) && safeSupplierId > 0) {
         this.db.run(
           `UPDATE suppliers SET balance = balance + ? WHERE id = ?`,
@@ -4772,14 +4923,23 @@ class SQLiteService {
         supplier_invoice_no,
         date_time,
         payment_method,
-        total_retail,
-        total_discount,
-        net_total,
+        total_retail: computedTotalRetail,
+        total_discount: computedTotalDiscount,
+        net_total: computedNetTotal,
         items_count: items.length,
         items
       }, activeShiftId);
       await this.flushToDisk();
-      return purchaseData;
+      return {
+        ...purchaseData,
+        id,
+        shift_id: activeShiftId,
+        supplier_id: currentSupplierId,
+        total_retail: computedTotalRetail,
+        total_discount: computedTotalDiscount,
+        net_total: computedNetTotal,
+        total_amount: computedNetTotal
+      };
     } catch (e) {
       this.db.run('ROLLBACK;');
       throw e;
