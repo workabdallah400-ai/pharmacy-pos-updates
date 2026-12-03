@@ -4309,14 +4309,15 @@ class SQLiteService {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const token = isPrivateHost(endpoint)
+        ? String(settings.lanReportToken || settings.reportToken || '').trim()
+        : String(settings.reportToken || '').trim();
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Pharmacy-Id': pharmacyId,
-          ...(String(settings.reportToken || '').trim()
-            ? { 'X-Report-Token': String(settings.reportToken).trim() }
-            : {})
+          ...(token ? { 'X-Report-Token': token } : {})
         },
         body: JSON.stringify(payload),
         signal: controller.signal
@@ -4671,14 +4672,15 @@ class SQLiteService {
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 30000);
+        const token = (endpoint === localEndpoint || isPrivateHost(endpoint))
+          ? String(settings.lanReportToken || settings.reportToken || '').trim()
+          : String(settings.reportToken || '').trim();
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-Pharmacy-Id': settings.cloudPharmacyId || 'PHARMACY-LOCAL',
-            ...(String(settings.reportToken || '').trim()
-              ? { 'X-Report-Token': String(settings.reportToken).trim() }
-              : {})
+            ...(token ? { 'X-Report-Token': token } : {})
           },
           body: JSON.stringify({
             pharmacyId: settings.cloudPharmacyId || 'PHARMACY-LOCAL',

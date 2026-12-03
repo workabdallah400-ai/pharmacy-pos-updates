@@ -29,12 +29,11 @@ export function MobileQRModal({ isOpen, onClose, shiftTotal = 0, itemsCount = 0 
         if (cancelled) return;
         setSummary(s);
 
-        // Sync embedded LAN server token first so LAN QR links match report:info.
-        // Only mint a cloud token when cloud sync / permanent URL is configured
-        // and no server token exists yet.
-        const serverInfo = await getReportServerInfo().catch(() => null);
+        // Sync embedded LAN server token (lanReportToken) first, and ensure
+        // Cloud Worker token (reportToken) separately when cloud/permanent URLs are used.
+        await getReportServerInfo().catch(() => null);
         let settings = readSettings() || {};
-        if (!serverInfo?.token && (settings.enableCloudSync === true || settings.permanentReportUrl || settings.reportBaseUrl)) {
+        if (settings.enableCloudSync === true || settings.permanentReportUrl || settings.reportBaseUrl) {
           ensureCloudToken();
           settings = readSettings() || {};
         }

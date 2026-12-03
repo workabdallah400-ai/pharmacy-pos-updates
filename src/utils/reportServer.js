@@ -156,15 +156,15 @@ export async function initReportServer(force = false) {
     const serverToken = String(electronInfo?.token || '').trim();
     const autoBase = isPhoneReachable(lanUrl) ? lanUrl : '';
 
-    // Persist the embedded report server's authoritative token into PHARMACY_SETTINGS
-    // so LAN sync and LAN QR links always match userData/report-token.txt.
+    // Persist the embedded LAN report server's authoritative token into
+    // PHARMACY_SETTINGS.lanReportToken (leaving reportToken untouched for Cloud Worker).
     if (serverToken && typeof localStorage !== 'undefined') {
       try {
         const rawSettings = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}') || {};
-        if (rawSettings.reportToken !== serverToken) {
+        if (rawSettings.lanReportToken !== serverToken) {
           localStorage.setItem(
             'PHARMACY_SETTINGS',
-            JSON.stringify({ ...rawSettings, reportToken: serverToken })
+            JSON.stringify({ ...rawSettings, lanReportToken: serverToken })
           );
         }
       } catch (e) {}
@@ -462,12 +462,12 @@ export async function resolveShiftReportUrl(shiftId, pharmacyId) {
 // internet needed). Uses the embedded server's token from report:info when
 // available, never minting an unrelated random token for LAN links.
 export async function resolveLocalReportUrl(shiftId, pharmacyId) {
-  const info = cachedInfo || getCachedReportInfo() || (await initReportServer().catch(() => null));
+  const info = cachedInfo || getCachedReportInfo() || (getElectronIpc() ? await initReportServer().catch(() => null) : null);
   const settings = readSettings();
   const pid = String(pharmacyId || settings.cloudPharmacyId || 'PHARMACY-LOCAL');
   const local = getLocalReportBaseUrl();
   if (!local) return '';
-  const lanToken = String(info?.token || settings.reportToken || '').trim();
+  const lanToken = String(info?.token || settings.lanReportToken || settings.reportToken || '').trim();
   return buildShiftReportUrl(shiftId, pid, local, lanToken);
 }
 

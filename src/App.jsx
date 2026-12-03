@@ -98,8 +98,8 @@ export default function App() {
         if (info?.token && typeof localStorage !== 'undefined') {
           try {
             const raw = JSON.parse(localStorage.getItem('PHARMACY_SETTINGS') || '{}') || {};
-            if (raw.reportToken !== info.token) {
-              localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify({ ...raw, reportToken: info.token }));
+            if (raw.lanReportToken !== info.token) {
+              localStorage.setItem('PHARMACY_SETTINGS', JSON.stringify({ ...raw, lanReportToken: info.token }));
             }
           } catch (e) {}
         }
