@@ -62,6 +62,7 @@ export function ReportsView({ currentUser }) {
   const [isSavingFe, setIsSavingFe] = useState(false);
 
   const canRefund = hasPermission(currentUser, 'canRefund');
+  const canManageFixedExpenses = hasPermission(currentUser, 'canManageSettings');
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -131,6 +132,10 @@ export function ReportsView({ currentUser }) {
 
   const handleAddFixedExpense = async (e) => {
     e?.preventDefault();
+    if (!canManageFixedExpenses) {
+      showToast('عذراً، لا تملك صلاحية إضافة المصاريف الثابتة (canManageSettings).');
+      return;
+    }
     if (isSavingFe) return;
     setIsSavingFe(true);
     try {
@@ -154,6 +159,10 @@ export function ReportsView({ currentUser }) {
   };
 
   const handleDeleteFixedExpense = async (id) => {
+    if (!canManageFixedExpenses) {
+      showToast('عذراً، لا تملك صلاحية حذف المصاريف الثابتة (canManageSettings).');
+      return;
+    }
     try {
       await sqliteService.deleteFixedExpense(id);
       await refreshFixedExpenses(feMonth);
@@ -922,6 +931,7 @@ export function ReportsView({ currentUser }) {
               </button>
             </div>
 
+            {canManageFixedExpenses && (
             <form onSubmit={handleAddFixedExpense} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-[#0B1220] border border-[#23324D] rounded-2xl p-3">
               <select
                 value={feCategory}
@@ -967,6 +977,7 @@ export function ReportsView({ currentUser }) {
                 </button>
               </div>
             </form>
+            )}
 
             <div className="flex-1 overflow-y-auto bg-[#0B1220] border border-[#23324D] rounded-2xl">
               <table className="w-full text-right text-xs">
@@ -976,7 +987,7 @@ export function ReportsView({ currentUser }) {
                     <th className="p-2.5">البيان</th>
                     <th className="p-2.5 text-center">الشهر</th>
                     <th className="p-2.5 text-center">المبلغ</th>
-                    <th className="p-2.5 text-center">حذف</th>
+                    {canManageFixedExpenses && <th className="p-2.5 text-center">حذف</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#23324D]/60">
@@ -994,6 +1005,7 @@ export function ReportsView({ currentUser }) {
                       <td className="p-2.5 text-center font-mono font-bold text-rose-400" dir="ltr">
                         {(Number(row.amount) || 0).toFixed(2)} ج.م
                       </td>
+                      {canManageFixedExpenses && (
                       <td className="p-2.5 text-center">
                         <button
                           type="button"
@@ -1003,6 +1015,7 @@ export function ReportsView({ currentUser }) {
                           حذف
                         </button>
                       </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

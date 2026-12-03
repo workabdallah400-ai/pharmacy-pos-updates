@@ -514,7 +514,7 @@ function createWindow() {
       contextIsolation: true,
       sandbox: false,
       preload: path.join(__dirname, 'preload.cjs'),
-      webSecurity: false,
+      webSecurity: true,
       backgroundThrottling: false
     }
   });

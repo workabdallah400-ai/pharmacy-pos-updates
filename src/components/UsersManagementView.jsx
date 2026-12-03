@@ -22,7 +22,6 @@ const DEFAULT_PERMISSIONS_BY_ROLE = {
     canManageStock: true,
     canViewProfits: true,
     canManageSettings: true,
-    canDeleteInvoices: true,
     canGiveDiscount: true,
     canDiscount: true,
     canEditPrice: true,
@@ -38,7 +37,6 @@ const DEFAULT_PERMISSIONS_BY_ROLE = {
     canManageStock: true,
     canViewProfits: true,
     canManageSettings: false,
-    canDeleteInvoices: false,
     canGiveDiscount: true,
     canDiscount: true,
     canEditPrice: false,
@@ -54,7 +52,6 @@ const DEFAULT_PERMISSIONS_BY_ROLE = {
     canManageStock: false,
     canViewProfits: false,
     canManageSettings: false,
-    canDeleteInvoices: false,
     canGiveDiscount: false,
     canDiscount: false,
     canEditPrice: false,
@@ -96,7 +93,6 @@ const PERMISSION_GROUPS = [
     permissions: [
       { key: 'canManageUsers', label: 'إدارة المستخدمين والحسابات', icon: '👥' },
       { key: 'canManageSettings', label: 'تعديل الإعدادات العامة', icon: '⚙️' },
-      { key: 'canDeleteInvoices', label: 'حذف وإلغاء الفواتير الصادرة', icon: '🗑️' },
       { key: 'canViewAuditLog', label: 'عرض سجل العمليات والتدقيق (Audit Log)', icon: '🛡️' }
     ]
   }

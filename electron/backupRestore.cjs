@@ -16,8 +16,9 @@ const crypto = require('node:crypto');
 const SQLITE_HEADER = Buffer.from('SQLite format 3\u0000', 'latin1');
 const MIN_SQLITE_BYTES = 512;
 
-/** Tables that prove the file is a PharmacyPOS database (any one is enough). */
-const SIGNATURE_TABLES = ['medicines', 'invoices', 'app_users', 'suppliers', 'settings'];
+/** Tables that prove the file is a valid PharmacyPOS database. */
+const REQUIRED_TABLES = ['app_users', 'medicines', 'invoices', 'shifts'];
+const SIGNATURE_TABLES = REQUIRED_TABLES;
 
 /** Above this size the deep (sql.js) scan is skipped to protect memory. */
 const DEEP_SCAN_LIMIT = 384 * 1024 * 1024;
@@ -210,12 +211,25 @@ async function inspectSqlite(filePath) {
       result.summary = null;
     }
 
-    const hasSignature = SIGNATURE_TABLES.some((t) => tableNames.includes(t));
-    if (!hasSignature) {
-      result.blocking.push('الملف لا يحتوي جداول برنامج صيدليتي — استعادة ملف قاعدة مختلف ستفقد بيانات المتجر.');
+    const missingTables = REQUIRED_TABLES.filter((t) => !tableNames.includes(t));
+    if (missingTables.length > 0) {
+      result.blocking.push(
+        `الملف لا يحتوي جداول برنامج صيدليتي المطلوبة (${missingTables.join('، ')}) — استعادة ملف قاعدة مختلف أو ناقص ستفقد بيانات المتجر.`
+      );
     }
-    if (!tableNames.includes('medicines')) {
-      result.warnings.push('لا يوجد جدول الأدوية (medicines) في هذا الملف — الكتالوج سيكون فارغاً بعد الاستعادة.');
+    if (tableNames.includes('app_users')) {
+      try {
+        const adminCount = Number(
+          db.exec(
+            "SELECT COUNT(*) FROM app_users WHERE COALESCE(is_active, 1) = 1 AND (LOWER(COALESCE(role, '')) = 'admin' OR COALESCE(is_owner, 0) = 1)"
+          )[0]?.values?.[0]?.[0]
+        ) || 0;
+        if (adminCount < 1) {
+          result.blocking.push('ملف قاعدة البيانات لا يحتوي على أي حساب مدير (admin) نشط — تم رفض الاستعادة لمنع قفل النظام.');
+        }
+      } catch (e) {
+        result.blocking.push(`تعذر التحقق من جدول المستخدمين (app_users): ${e.message}`);
+      }
     }
     if (tableNames.includes('medicines') && result.counts.medicines === 0) {
       result.warnings.push('جدول الأدوية موجود لكنه فارغ (0 صنف).');

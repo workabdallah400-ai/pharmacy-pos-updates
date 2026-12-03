@@ -3076,7 +3076,8 @@ class SQLiteService {
 
   async collectCustomerPayment(customerId, amountPaid, receiptData) {
     await this.init();
-    this._requireAuth();
+    this._requirePermission('canCloseShift');
+    const actor = this._requireAuth();
     this.db.run('BEGIN TRANSACTION;');
 
     try {
@@ -3129,6 +3130,14 @@ class SQLiteService {
         shiftStmt.free();
       }
 
+      this._recordAuditLogInternal(
+        actor.username || actor.full_name || 'system',
+        'CUSTOMER_PAYMENT',
+        'customers',
+        String(customerId),
+        `تحصيل مديونية من العميل [${custRows[0].name || customerId}] بقيمة ${effectiveAmount.toFixed(2)} ج.م (${paymentMethod})`
+      );
+
       this.db.run('COMMIT;');
       this._enqueueSync('customer_payment', receiptData?.receiptNo || customerId, 'CREATE', {
         customerId, amountPaid: effectiveAmount, paymentMethod, receiptNo: receiptData?.receiptNo
@@ -3145,7 +3154,8 @@ class SQLiteService {
 
   async recordExpense(amount, reason, shiftId, cashierName = '') {
     await this.init();
-    this._requireAuth();
+    this._requirePermission('canCloseShift');
+    const actor = this._requireAuth();
     const parsedAmount = parseFloat(amount) || 0;
     if (!shiftId) {
       throw new Error('لا توجد وردية مفتوحة! لا يمكن خصم مصروف من الدرج بدون وردية.');
@@ -3191,6 +3201,14 @@ class SQLiteService {
         [shiftId]
       );
 
+      this._recordAuditLogInternal(
+        actor.username || actor.full_name || cashierName || 'system',
+        'PETTY_EXPENSE',
+        'shifts',
+        String(shiftId),
+        `صرف مصروف نقدي بقيمة ${parsedAmount.toFixed(2)} ج.م من الوردية #${shiftId} - السبب: ${String(reason || '').trim()}`
+      );
+
       this.db.run('COMMIT;');
       this._enqueueSync('expense', `${shiftId}-${Date.now()}`, 'CREATE', {
         amount: parsedAmount, reason, cashierName, shiftId
@@ -3219,7 +3237,7 @@ class SQLiteService {
 
   async addFixedExpense({ category = 'أخرى', title = '', amount = 0, expense_month = '', notes = '', created_by = '' } = {}) {
     await this.init();
-    this._requirePermission('canViewReports');
+    this._requirePermission('canManageSettings');
     const cleanTitle = String(title || '').trim();
     const cleanCategory = String(category || 'أخرى').trim() || 'أخرى';
     const parsedAmount = Number(amount);
@@ -3265,7 +3283,7 @@ class SQLiteService {
 
   async deleteFixedExpense(id) {
     await this.init();
-    this._requirePermission('canViewReports');
+    this._requirePermission('canManageSettings');
     const safeId = Number(id);
     if (!Number.isInteger(safeId) || safeId <= 0) {
       throw new Error('معرف المصروف غير صالح.');
@@ -5440,7 +5458,8 @@ class SQLiteService {
 
   async adjustMedicineStock(medicineId, boxDelta) {
     await this.init();
-    const actor = this._requirePermission('canManageStock');
+    this._requirePermission('canManageStock');
+    const actor = this._requireAuth();
     const id = Number(medicineId);
     const delta = Number(boxDelta) || 0;
     if (!id || !delta) return;
@@ -5468,7 +5487,8 @@ class SQLiteService {
    */
   async deductMedicineStockAcrossTiers(medicineId, boxDelta) {
     await this.init();
-    const actor = this._requirePermission('canManageStock');
+    this._requirePermission('canManageStock');
+    const actor = this._requireAuth();
     const id = Number(medicineId);
     const delta = Math.abs(Number(boxDelta) || 0);
     if (!id || !delta) return null;
@@ -5554,6 +5574,11 @@ class SQLiteService {
   // --- BACKUP / RESTORE (all SQLite tables) ---
   async exportAllData() {
     await this.init();
+    this._requirePermission('canManageSettings');
+    const redactedColumnsByTable = {
+      app_users: new Set(['password_hash']),
+      system_license: new Set(['license_key'])
+    };
     const tables = [
       // Inventory & commercial data
       'medicines', 'suppliers', 'customers', 'customer_ledger',
@@ -5569,10 +5594,24 @@ class SQLiteService {
       try {
         const res = this.db.exec(`SELECT * FROM ${table}`);
         if (res && res.length > 0) {
-          data[table] = {
-            columns: res[0].columns,
-            rows: res[0].values
-          };
+          const redacted = redactedColumnsByTable[table];
+          if (redacted) {
+            const keepIndices = [];
+            const columns = [];
+            res[0].columns.forEach((col, idx) => {
+              if (!redacted.has(col)) {
+                keepIndices.push(idx);
+                columns.push(col);
+              }
+            });
+            const rows = res[0].values.map((row) => keepIndices.map((idx) => row[idx]));
+            data[table] = { columns, rows };
+          } else {
+            data[table] = {
+              columns: res[0].columns,
+              rows: res[0].values
+            };
+          }
         } else {
           data[table] = { columns: [], rows: [] };
         }

@@ -17,13 +17,21 @@ const ROOT = path.resolve(__dirname, '..');
 const backupRestore = require(path.join(ROOT, 'electron', 'backupRestore.cjs'));
 const estockBackup = require(path.join(ROOT, 'electron', 'estockBackup.cjs'));
 
-async function makeValidPharmacyDb(label = 'live') {
+async function makeValidPharmacyDb(label = 'live', { withAdmin = true } = {}) {
   const SQL = await initSqlJs({
     locateFile: (file) => path.join(ROOT, 'node_modules', 'sql.js', 'dist', file)
   });
   const db = new SQL.Database();
   db.run('CREATE TABLE medicines (id INTEGER PRIMARY KEY, trade_name TEXT);');
   db.run('INSERT INTO medicines (id, trade_name) VALUES (1, ?);', [label]);
+  db.run('CREATE TABLE app_users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, is_owner INTEGER, is_active INTEGER);');
+  if (withAdmin) {
+    db.run("INSERT INTO app_users (id, username, role, is_owner, is_active) VALUES (1, 'owner', 'admin', 1, 1);");
+  } else {
+    db.run("INSERT INTO app_users (id, username, role, is_owner, is_active) VALUES (1, 'cashier', 'cashier', 0, 1);");
+  }
+  db.run('CREATE TABLE invoices (id TEXT PRIMARY KEY, total_retail REAL);');
+  db.run('CREATE TABLE shifts (id TEXT PRIMARY KEY, status TEXT);');
   const bytes = Buffer.from(db.export());
   db.close();
   return bytes;
@@ -100,6 +108,21 @@ async function run() {
 
       const leftovers = fs.readdirSync(dir).filter((f) => f.startsWith('.restore-'));
       assert.equal(leftovers.length, 0, 'No .restore-* temp/old files should remain');
+    });
+
+    await test('restoreSqlite rejects DB without an active admin/owner account (S4)', async () => {
+      const dir = path.join(tmpRoot, 'case-no-admin');
+      fs.mkdirSync(dir, { recursive: true });
+      const livePath = path.join(dir, 'pharmacy_pos.db');
+      const noAdminPath = path.join(dir, 'no-admin.db');
+      fs.writeFileSync(livePath, liveDbBytes);
+      fs.writeFileSync(noAdminPath, await makeValidPharmacyDb('no-admin-med', { withAdmin: false }));
+
+      await assert.rejects(
+        () => backupRestore.restoreSqlite({ sourcePath: noAdminPath, targetPath: livePath }),
+        /مدير|admin|مالك/i
+      );
+      assert.deepEqual(fs.readFileSync(livePath), liveDbBytes, 'Live DB must remain intact when backup lacks active admin/owner');
     });
 
     await test('backupRestore.cjs keeps oldPath until AFTER post-restore checks and removes sidecars after swap', async () => {
